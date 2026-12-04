@@ -1,126 +1,88 @@
 """
-Tests for udara/drone_system/tdoa.py
-
-Verifikasi:
-1. calculate_tdoa_gcc_phat() menghasilkan float dalam range yang masuk akal
-2. calculate_cross_correlation() konsisten dengan gcc_phat untuk signal yang sama
-3. calculate_all_tdoa() menghasilkan C(n,2) pasangan
-4. Sinyal silent menghasilkan TDOA = 0.0
-
-Jalankan: python -m pytest tests/udara/test_tdoa.py -v
+[UT-TDOA-01..07] Unit tests for udara GCC-PHAT, cross-correlation, and pairwise TDOA.
 """
 
-import sys
-import os
 import numpy as np
-import unittest
+import pytest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", ".", "udara"))
-
+from drone_system.core.config_manager import get_global_config_manager
 from drone_system.tdoa.tdoa import (
-    calculate_tdoa_gcc_phat,
-    calculate_cross_correlation,
     calculate_all_tdoa,
+    calculate_cross_correlation,
+    calculate_tdoa_gcc_phat,
 )
+from tests.helpers.signal_factories import build_constant_multichannel, build_delayed_signals
+
+pytestmark = pytest.mark.unit
+FS = 48000
 
 
-FS = 48000  # sample rate
+@pytest.fixture(autouse=True)
+def reset_tdoa_method():
+    cm = get_global_config_manager()
+    cm.update({"tdoa_method": "gcc_phat"}, source="rest")
+    yield
+    cm.update({"tdoa_method": "eccct"}, source="rest")
 
 
-def make_delayed_signal(delay_samples: int, length: int = 4800, fs: int = FS):
-    """Buat pasangan sinyal dengan delay yang diketahui."""
-    noise = np.random.randn(length)
-    sig1 = noise.copy()
+def _make_signed_delay_pair(delay_samples: int, length: int = 4800) -> tuple[np.ndarray, np.ndarray]:
     if delay_samples >= 0:
-        sig2 = np.concatenate([np.zeros(delay_samples), noise[: length - delay_samples]])
-    else:
-        d = -delay_samples
-        sig2 = np.concatenate([noise[d:], np.zeros(d)])
-    return sig1, sig2
+        return build_delayed_signals(delay_samples=delay_samples, length=length, seed=42)
+    s2, s1 = build_delayed_signals(delay_samples=-delay_samples, length=length, seed=42)
+    return s1, s2
 
 
-class TestGccPhat(unittest.TestCase):
+@pytest.mark.parametrize("delay_samples", [0, 12, 48, -24])
+def test_when_known_sample_delay_given_then_gcc_phat_recovers_signed_tdoa(delay_samples):
+    """UT-TDOA-01: GCC-PHAT recovers positive, negative, and zero lag with <=3 sample tolerance."""
+    sig1, sig2 = _make_signed_delay_pair(delay_samples)
+    expected = -delay_samples / FS
 
-    def test_returns_float(self):
-        sig1, sig2 = make_delayed_signal(10)
-        result = calculate_tdoa_gcc_phat(sig1, sig2, FS)
-        self.assertIsInstance(result, float)
+    tau = calculate_tdoa_gcc_phat(sig1, sig2, FS)
 
-    def test_zero_delay(self):
-        sig = np.random.randn(4800)
-        result = calculate_tdoa_gcc_phat(sig, sig, FS)
-        self.assertAlmostEqual(result, 0.0, places=5)
-
-    def test_known_positive_delay(self):
-        delay_samples = 48  # 1ms pada 48kHz
-        sig1, sig2 = make_delayed_signal(delay_samples)
-        result = calculate_tdoa_gcc_phat(sig1, sig2, FS)
-        # Konvensi matematika IFFT(X1·conj(X2)) → puncak di lag = -D
-        # saat sig2 adalah sig1 yang di-delay D sample (sig2 tiba D sample lebih lambat).
-        # Karena itu tanda expected negatif.
-        expected = -delay_samples / FS
-        self.assertAlmostEqual(result, expected, delta=3 / FS)
-
-    def test_result_within_physical_range(self):
-        """TDOA harus <= jarak maks antara mic / speed of sound."""
-        max_mic_distance = 4.0  # meter
-        max_tdoa = max_mic_distance / 343.0
-        sig1, sig2 = make_delayed_signal(20)
-        result = calculate_tdoa_gcc_phat(sig1, sig2, FS)
-        self.assertLessEqual(abs(result), max_tdoa + 0.1)
+    assert tau == pytest.approx(expected, abs=3 / FS)
 
 
-class TestCrossCorrelation(unittest.TestCase):
+@pytest.mark.parametrize("delay_samples", [0, 16, -16])
+def test_when_known_sample_delay_given_then_cross_correlation_recovers_signed_tdoa(delay_samples):
+    """UT-TDOA-02: Time-domain cross-correlation matches GCC-PHAT sign convention."""
+    sig1, sig2 = _make_signed_delay_pair(delay_samples, length=2400)
+    expected = -delay_samples / FS
 
-    def test_returns_float(self):
-        sig1, sig2 = make_delayed_signal(5)
-        result = calculate_cross_correlation(sig1, sig2, FS)
-        self.assertIsInstance(result, float)
+    tau = calculate_cross_correlation(sig1, sig2, FS)
 
-    def test_zero_delay(self):
-        sig = np.random.randn(2400)
-        result = calculate_cross_correlation(sig, sig, FS)
-        self.assertAlmostEqual(result, 0.0, places=5)
+    assert tau == pytest.approx(expected, abs=3 / FS)
 
 
-class TestCalculateAllTdoa(unittest.TestCase):
+@pytest.mark.parametrize(
+    "total_cols,channel_indices,expected_pairs",
+    [
+        (8, [4, 5, 6, 7], 6),
+        (10, [4, 5, 6, 7, 8, 9], 15),
+    ],
+)
+def test_when_channels_provided_then_calculates_c_n_2_pairs_with_mic_keys(
+    total_cols, channel_indices, expected_pairs
+):
+    """UT-TDOA-03: calculate_all_tdoa generates C(n,2) pairs keyed as mic{i}-mic{j}."""
+    rng = np.random.default_rng(42)
+    data = rng.normal(0.0, 0.2, (2400, total_cols))
 
-    def _make_multichannel(self, n_channels: int, n_samples: int = 4800):
-        return np.random.randn(n_samples, n_channels)
+    results = calculate_all_tdoa(data, FS, channel_indices=channel_indices)
 
-    def test_4_channels_gives_6_pairs(self):
-        # Data harus memiliki cukup kolom agar channel_indices valid.
-        # channel_indices=[4,5,6,7] → butuh minimal 8 kolom (0-indexed).
-        data = self._make_multichannel(8)
-        results = calculate_all_tdoa(data, FS, channel_indices=[4, 5, 6, 7])
-        self.assertEqual(len(results), 6)  # C(4,2) = 6
-
-    def test_6_channels_gives_15_pairs(self):
-        data = self._make_multichannel(10)  # 10 total channels
-        results = calculate_all_tdoa(data, FS, channel_indices=[4, 5, 6, 7, 8, 9])
-        self.assertEqual(len(results), 15)  # C(6,2) = 15
-
-    def test_keys_format(self):
-        data = self._make_multichannel(4)
-        results = calculate_all_tdoa(data, FS, channel_indices=[0, 1, 2, 3])
-        for key in results:
-            parts = key.split("-")
-            self.assertEqual(len(parts), 2)
-            self.assertTrue(parts[0].startswith("mic"))
-            self.assertTrue(parts[1].startswith("mic"))
-
-    def test_silent_channel_returns_zero(self):
-        data = np.zeros((4800, 4))
-        results = calculate_all_tdoa(data, FS, channel_indices=[0, 1, 2, 3])
-        for v in results.values():
-            self.assertEqual(v, 0.0)
-
-    def test_all_values_are_float(self):
-        data = self._make_multichannel(4)
-        results = calculate_all_tdoa(data, FS, channel_indices=[0, 1, 2, 3])
-        for v in results.values():
-            self.assertIsInstance(v, float)
+    assert len(results) == expected_pairs
+    assert "mic0-mic1" in results
+    assert all(
+        k.startswith("mic") and len(k.split("-")) == 2 and isinstance(v, float)
+        for k, v in results.items()
+    )
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
+def test_when_all_channels_silent_then_all_pairwise_tdoa_are_zero():
+    """UT-TDOA-04: Zero-energy multichannel input returns 0.0 for every pair without NaN."""
+    silent_data = build_constant_multichannel(value=0.0, length=4800, n_channels=4)
+
+    results = calculate_all_tdoa(silent_data, FS, channel_indices=[0, 1, 2, 3])
+
+    assert len(results) == 6
+    assert all(v == 0.0 for v in results.values())

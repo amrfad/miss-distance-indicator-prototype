@@ -42,7 +42,7 @@ from .stage_panel import ExecutionStagePanel
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_EXCEL_PATH = REPO_ROOT / "udara_hw_sw_integration_test_cases.xlsx"
+DEFAULT_EXCEL_PATH = REPO_ROOT / "docs" / "testing" / "udara_hw_sw_integration_test_cases.xlsx"
 
 
 class TestRunnerMainWindow(QMainWindow):
