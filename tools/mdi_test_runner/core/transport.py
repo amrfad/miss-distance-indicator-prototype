@@ -55,6 +55,17 @@ class TestAbortedError(RuntimeError):
     """Dilempar ketika operator menekan tombol Abort di tengah pengujian."""
 
 
+def build_remote_python_command(remote_dir: str, b64_script: str) -> str:
+    """Bangun perintah bash remote yang wajib memakai virtualenv udara (tanpa silent fallback)."""
+    rdir = shlex.quote(remote_dir)
+    py_bin = f"{rdir}/.venv/bin/python"
+    return (
+        f"PY={py_bin}; "
+        f"if [ ! -x \"$PY\" ]; then echo \"VENV_NOT_FOUND:$PY\" >&2; exit 127; fi; "
+        f"\"$PY\" -u -c \"import base64; exec(compile(base64.b64decode('{b64_script}').decode('utf-8'), '<mdi_test>', 'exec'))\""
+    )
+
+
 class HybridTransport:
     """Koneksi terpadu SSH + REST ke Raspberry Pi Subsistem Udara."""
 
@@ -279,7 +290,6 @@ class HybridTransport:
         Payload dikirim dalam bentuk base64 melalui stdin agar bebas dari isu escaping bash.
         Variabel `ARGS` (dict) otomatis tersedia di dalam script Python.
         """
-        rdir = shlex.quote(self.config.remote_dir)
         args_json = json.dumps(args or {})
         wrapped_script = (
             "import json, os, sys\n"
@@ -290,14 +300,19 @@ class HybridTransport:
             + python_code
         )
         b64 = base64.b64encode(wrapped_script.encode("utf-8")).decode("ascii")
-        py_bin = f"{rdir}/.venv/bin/python"
-        cmd = (
-            f"PY={py_bin}; if [ ! -x \"$PY\" ]; then PY=python3; fi; "
-            f"\"$PY\" -u -c \"import base64; exec(compile(base64.b64decode('{b64}').decode('utf-8'), '<mdi_test>', 'exec'))\""
-        )
+        cmd = build_remote_python_command(self.config.remote_dir, b64)
         if log_cb:
-            log_cb("$ [remote-python] executing helper in udara/.venv")
-        return self.run_ssh(cmd, timeout=timeout, log_cb=None)
+            log_cb(f"$ [remote-python] executing helper via {self.config.remote_dir}/.venv/bin/python")
+
+        def _filtered_log(line: str) -> None:
+            if not log_cb:
+                return
+            # Sembunyikan baris perintah mentah base64 dan payload besar MDI_JSON:
+            if line.startswith("$ PY=") or line.strip().startswith("MDI_JSON:"):
+                return
+            log_cb(line)
+
+        return self.run_ssh(cmd, timeout=timeout, log_cb=_filtered_log if log_cb else None)
 
     def extract_json_marker(self, stdout: str, marker: str = "MDI_JSON:") -> dict[str, Any]:
         """Ambil objek JSON yang dicetak helper remote dengan prefix marker tertentu."""
@@ -449,7 +464,7 @@ class HybridTransport:
     def config_backup_guard(self, log_cb: LogCallback = None):
         """Backup drone_config_override.json sebelum test dan wajib restore setelah selesai."""
         cfg_file = f"{self.config.remote_dir}/drone_system/config/drone_config_override.json"
-        bak_file = "/tmp/mdi_test_cfg_backup.json"
+        bak_file = f"/tmp/mdi_test_cfg_backup_{int(time.time() * 1000)}.json"
         q_cfg = shlex.quote(cfg_file)
 
         res = self.run_ssh(

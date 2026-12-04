@@ -11,10 +11,46 @@ Mencakup:
 
 from __future__ import annotations
 
+import math
 from typing import Any
+
+import numpy as np
 
 from ..core.models import CheckMetric, HandlerOutcome, MicChannelStat
 from .base import BaseTestHandler, HandlerContext, register_handler
+
+
+def compute_envelope_lag_ms(
+    ref_sig: np.ndarray,
+    target_sig: np.ndarray,
+    sr: int,
+    max_lag_ms: float = 25.0,
+) -> float:
+    """
+    Hitung lag waktu kedatangan amplop (rectified envelope) target_sig relatif terhadap ref_sig (ms).
+    Positif berarti target_sig datang lebih lambat daripada ref_sig.
+    """
+    if sr <= 0 or len(ref_sig) == 0 or len(target_sig) == 0:
+        return 0.0
+    n = min(len(ref_sig), len(target_sig))
+    env_ref = np.abs(ref_sig[:n].astype(np.float64))
+    env_tgt = np.abs(target_sig[:n].astype(np.float64))
+    env_ref -= np.mean(env_ref)
+    env_tgt -= np.mean(env_tgt)
+    if np.all(env_ref == 0.0) or np.all(env_tgt == 0.0):
+        return 0.0
+
+    nfft = 1 << (2 * n - 1).bit_length()
+    cc = np.fft.irfft(np.fft.rfft(env_tgt, n=nfft) * np.conj(np.fft.rfft(env_ref, n=nfft)), n=nfft)
+    max_lag_samples = min(n - 1, max(1, int(round((max_lag_ms / 1000.0) * sr))))
+
+    # Lag positif = target tertinggal di indeks 0..max_lag_samples; lag negatif di akhir array
+    pos_part = cc[: max_lag_samples + 1]
+    neg_part = cc[-max_lag_samples:]
+    candidates = np.concatenate([neg_part, pos_part])
+    best_idx = int(np.argmax(candidates))
+    lag_samples = best_idx - max_lag_samples
+    return round(float(lag_samples * 1000.0 / sr), 3)
 
 
 REMOTE_CAPTURE_AND_ANALYZE_SCRIPT = r"""
@@ -32,100 +68,127 @@ cleanup = bool(ARGS.get("cleanup", True))
 shutil.rmtree(work_dir, ignore_errors=True)
 os.makedirs(work_dir, exist_ok=True)
 
-cfg = get_global_config_manager().get_config()
-profile_name = cfg.get("device_profile", "H8")
-prof = DEVICE_PROFILES.get(profile_name, DEVICE_PROFILES["H8"])
-num_mics_h8 = int(cfg.get("num_mics_h8", 6))
-take_indices = list(get_take_indices(profile_name, num_mics_h8=num_mics_h8))
+def _envelope_lag_ms(ref_sig, tgt_sig, sr, max_lag_ms=25.0):
+    n = min(len(ref_sig), len(tgt_sig))
+    if sr <= 0 or n == 0:
+        return 0.0
+    e_ref = np.abs(ref_sig[:n].astype(np.float64))
+    e_tgt = np.abs(tgt_sig[:n].astype(np.float64))
+    e_ref -= np.mean(e_ref)
+    e_tgt -= np.mean(e_tgt)
+    if np.all(e_ref == 0.0) or np.all(e_tgt == 0.0):
+        return 0.0
+    nfft = 1 << (2 * n - 1).bit_length()
+    cc = np.fft.irfft(np.fft.rfft(e_tgt, n=nfft) * np.conj(np.fft.rfft(e_ref, n=nfft)), n=nfft)
+    max_s = min(n - 1, max(1, int(round((max_lag_ms / 1000.0) * sr))))
+    cand = np.concatenate([cc[-max_s:], cc[: max_s + 1]])
+    lag_s = int(np.argmax(cand)) - max_s
+    return round(float(lag_s * 1000.0 / sr), 3)
 
-# Cari device Zoom otomatis jika ada, fallback ke config
-dev = cfg.get("arecord_device", "hw:2,0")
-al_out = subprocess.run(["arecord", "-l"], capture_output=True, text=True).stdout
-import re
-for ln in al_out.splitlines():
-    low = ln.lower()
-    if "card " in low and ("h8" in low or "h6" in low or "zoom" in low):
-        m = re.search(r"card\s+(\d+):.*device\s+(\d+):", ln)
-        if m:
-            dev = f"hw:{m.group(1)},{m.group(2)}"
-            break
+try:
+    cfg = get_global_config_manager().get_config()
+    profile_name = cfg.get("device_profile", "H8")
+    prof = DEVICE_PROFILES.get(profile_name, DEVICE_PROFILES["H8"])
+    num_mics_h8 = int(cfg.get("num_mics_h8", 6))
+    take_indices = list(get_take_indices(profile_name, num_mics_h8=num_mics_h8))
 
-raw_wav = os.path.join(work_dir, "raw.wav")
-sr = int(cfg.get("sample_rate", 48000))
-fmt = prof["format"]
-ch = int(prof["channels"])
+    # Gunakan arecord_device dari config secara ketat (tanpa silent override)
+    dev = cfg.get("arecord_device", "hw:2,0")
 
-cmd = ["arecord", "-D", dev, "-f", fmt, "-r", str(sr), "-c", str(ch), "-d", str(duration), raw_wav]
-proc = subprocess.run(cmd, capture_output=True, text=True)
-if proc.returncode != 0:
-    raise RuntimeError(f"arecord gagal ({proc.returncode}): {proc.stderr.strip()}")
+    raw_wav = os.path.join(work_dir, "raw.wav")
+    sr = int(cfg.get("sample_rate", 48000))
+    fmt = prof["format"]
+    ch = int(prof["channels"])
+    bytes_per_sample = {"S16_LE": 2, "S24_3LE": 3, "S32_LE": 4}.get(fmt, 3)
+    expected_raw_bytes = int(sr * ch * bytes_per_sample * duration)
 
-raw_size = os.path.getsize(raw_wav) if os.path.exists(raw_wav) else 0
-ap = AudioProcessor(output_format=fmt)
-orig_files, data, actual_sr, actual_dur = ap.extract_channels(
-    raw_wav, work_dir, sr_override=sr, channel_indices=take_indices
-)
+    cmd = ["arecord", "-D", dev, "-f", fmt, "-r", str(sr), "-c", str(ch), "-d", str(duration), raw_wav]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(f"arecord gagal ({proc.returncode}): {proc.stderr.strip()}")
 
-channels_report = []
-for idx, ch_phys in enumerate(take_indices):
-    mic_name = f"mic{idx}"
-    fpath = os.path.join(work_dir, f"{mic_name}_original.wav")
-    exists = os.path.exists(fpath)
-    info = sf.info(fpath) if exists else None
-    sig, _ = sf.read(fpath, dtype="float32") if exists else (np.zeros(1, dtype=np.float32), sr)
+    raw_size = os.path.getsize(raw_wav) if os.path.exists(raw_wav) else 0
+    ap = AudioProcessor(output_format=fmt)
+    orig_files, data, actual_sr, actual_dur = ap.extract_channels(
+        raw_wav, work_dir, sr_override=sr, channel_indices=take_indices
+    )
 
-    rms = float(np.sqrt(np.mean(sig ** 2)))
-    rms_db = float(20.0 * np.log10(max(rms, 1e-12)))
-    peak = float(np.max(np.abs(sig)))
-    dc = float(np.mean(sig))
-    clipped_samples = int(np.sum(np.abs(sig) >= 0.99))
+    channels_report = []
+    ref_sig = None
+    for idx, ch_phys in enumerate(take_indices):
+        mic_name = f"mic{idx}"
+        fpath = os.path.join(work_dir, f"{mic_name}_original.wav")
+        exists = os.path.exists(fpath)
+        info = sf.info(fpath) if exists else None
+        sig, _ = sf.read(fpath, dtype="float32") if exists else (np.zeros(1, dtype=np.float32), sr)
+        if idx == 0:
+            ref_sig = sig
 
-    # Estimasi noise floor dari persentil energi frame pendek (50ms) untuk hitung SNR impuls
-    frame_len = max(1, int(0.05 * actual_sr))
-    n_frames = len(sig) // frame_len
-    if n_frames >= 4:
-        frames = sig[: n_frames * frame_len].reshape(n_frames, frame_len)
-        f_rms = np.sqrt(np.mean(frames ** 2, axis=1))
-        noise_rms = float(np.percentile(f_rms, 20))
-    else:
-        noise_rms = rms
-    snr_db = float(20.0 * np.log10(max(peak, 1e-12) / max(noise_rms, 1e-12)))
+        rms = float(np.sqrt(np.mean(sig ** 2)))
+        rms_db = float(20.0 * np.log10(max(rms, 1e-12)))
+        peak = float(np.max(np.abs(sig)))
+        dc = float(np.mean(sig))
+        clipped_samples = int(np.sum(np.abs(sig) >= 0.99))
 
-    # Cek rasio energi 50Hz & 100Hz (power-line hum) relatif terhadap total spektrum
-    spectrum = np.abs(np.fft.rfft(sig - dc)) ** 2
-    freqs = np.fft.rfftfreq(len(sig), d=1.0 / actual_sr)
-    total_pow = float(np.sum(spectrum)) + 1e-20
-    hum_mask = ((freqs >= 48.0) & (freqs <= 52.0)) | ((freqs >= 98.0) & (freqs <= 102.0))
-    hum_pow = float(np.sum(spectrum[hum_mask]))
-    hum_ratio_db = float(10.0 * np.log10(max(hum_pow / total_pow, 1e-12)))
+        # Estimasi noise floor & frame RMS puncak (50ms) untuk hitung SNR RMS-to-RMS dan jumlah impuls
+        frame_len = max(1, int(0.05 * actual_sr))
+        n_frames = len(sig) // frame_len
+        if n_frames >= 4:
+            frames = sig[: n_frames * frame_len].reshape(n_frames, frame_len)
+            f_rms = np.sqrt(np.mean(frames ** 2, axis=1))
+            noise_rms = float(np.percentile(f_rms, 20))
+            peak_frame_rms = float(np.max(f_rms))
+            imp_thresh = max(noise_rms * 4.0, 0.008)
+            imp_count = 0
+            last_imp = -100
+            for fi, fv in enumerate(f_rms):
+                if fv >= imp_thresh and (fi - last_imp) >= 10:
+                    imp_count += 1
+                    last_imp = fi
+        else:
+            noise_rms = rms
+            peak_frame_rms = rms
+            imp_count = 0
+        snr_db = float(20.0 * np.log10(max(peak_frame_rms, 1e-12) / max(noise_rms, 1e-12)))
 
-    peak_idx = int(np.argmax(np.abs(sig)))
-    arrival_ms = float(peak_idx * 1000.0 / actual_sr)
+        # Cek rasio energi 50Hz & 100Hz (power-line hum) relatif terhadap total spektrum
+        spectrum = np.abs(np.fft.rfft(sig - dc)) ** 2
+        freqs = np.fft.rfftfreq(len(sig), d=1.0 / actual_sr)
+        total_pow = float(np.sum(spectrum)) + 1e-20
+        hum_mask = ((freqs >= 48.0) & (freqs <= 52.0)) | ((freqs >= 98.0) & (freqs <= 102.0))
+        hum_pow = float(np.sum(spectrum[hum_mask]))
+        hum_ratio_db = float(10.0 * np.log10(max(hum_pow / total_pow, 1e-12)))
 
-    channels_report.append({
-        "mic_name": mic_name,
-        "ch_idx": int(ch_phys),
-        "exists": exists,
-        "wav_channels": info.channels if info else 0,
-        "wav_sr": info.samplerate if info else 0,
-        "wav_subtype": info.subtype if info else "",
-        "wav_duration": round(float(info.duration), 3) if info else 0.0,
-        "rms": rms,
-        "rms_dbfs": round(rms_db, 2),
-        "peak": round(peak, 5),
-        "dc_offset": round(dc, 6),
-        "clipped_samples": clipped_samples,
-        "snr_db": round(snr_db, 2),
-        "hum_ratio_db": round(hum_ratio_db, 2),
-        "arrival_ms": round(arrival_ms, 3),
-    })
+        lag_ms = _envelope_lag_ms(ref_sig, sig, actual_sr) if ref_sig is not None else 0.0
 
-if cleanup:
-    shutil.rmtree(work_dir, ignore_errors=True)
+        channels_report.append({
+            "mic_name": mic_name,
+            "ch_idx": int(ch_phys),
+            "exists": exists,
+            "wav_channels": info.channels if info else 0,
+            "wav_sr": info.samplerate if info else 0,
+            "wav_subtype": info.subtype if info else "",
+            "wav_duration": round(float(info.duration), 3) if info else 0.0,
+            "rms": rms,
+            "rms_dbfs": round(rms_db, 2),
+            "peak": round(peak, 5),
+            "dc_offset": round(dc, 6),
+            "clipped_samples": clipped_samples,
+            "snr_db": round(snr_db, 2),
+            "impulse_count": imp_count,
+            "hum_ratio_db": round(hum_ratio_db, 2),
+            "arrival_ms": lag_ms,
+        })
+finally:
+    if cleanup:
+        shutil.rmtree(work_dir, ignore_errors=True)
 
 print("MDI_JSON:" + json.dumps({
     "device": dev,
     "profile": profile_name,
+    "format": fmt,
+    "raw_size_bytes": raw_size,
+    "expected_raw_bytes": expected_raw_bytes,
     "raw_size_mb": round(raw_size / (1024 * 1024), 2),
     "expected_mics": len(take_indices),
     "extracted_count": len(orig_files),
@@ -179,22 +242,26 @@ class TcMic01Handler(BaseTestHandler):
         d = ctx.transport.extract_json_marker(res.stdout)
         chs = d["channels"]
         exp_n = d["expected_mics"]
-        raw_ok = d["raw_size_mb"] > 0.5
+        exp_subtype = {"S16_LE": "PCM_16", "S24_3LE": "PCM_24", "S32_LE": "PCM_32"}.get(d.get("format", "S24_3LE"), "PCM_24")
+        raw_ok = d["raw_size_bytes"] >= (0.80 * d["expected_raw_bytes"])
         count_ok = len(chs) == exp_n and all(c["exists"] for c in chs)
-        mono_sr_ok = all(c["wav_channels"] == 1 and c["wav_sr"] == d["sample_rate"] for c in chs)
-        dur_ok = all(abs(c["wav_duration"] - 5.0) <= 0.25 for c in chs)
+        mono_sr_ok = all(
+            c["wav_channels"] == 1 and c["wav_sr"] == d["sample_rate"] and c["wav_subtype"] == exp_subtype
+            for c in chs
+        )
+        dur_ok = all(abs(c["wav_duration"] - 5.0) <= 0.15 for c in chs)
 
         passed = raw_ok and count_ok and mono_sr_ok and dur_ok
         subtypes = sorted({c["wav_subtype"] for c in chs})
         summary = (
             f"raw.wav={d['raw_size_mb']:.2f} MB, files={len(chs)}/{exp_n}, "
-            f"mono/{d['sample_rate']}Hz/{','.join(subtypes)}, dur={d['duration']:.2f}s"
+            f"mono/{d['sample_rate']}Hz/{','.join(subtypes)} (exp {exp_subtype}), dur={d['duration']:.2f}s"
         )
         metrics = [
-            CheckMetric("Ukuran raw.wav", f"{d['raw_size_mb']:.2f} MB", passed=raw_ok),
+            CheckMetric("Ukuran raw.wav (>=80% teoritis)", f"{d['raw_size_mb']:.2f} MB", passed=raw_ok),
             CheckMetric("Jumlah File WAV", f"{len(chs)}/{exp_n} file", passed=count_ok),
-            CheckMetric("Format Mono & Sample Rate", f"1ch @ {d['sample_rate']} Hz", passed=mono_sr_ok),
-            CheckMetric("Durasi Rekaman (~5.0s)", f"{d['duration']:.2f} s", passed=dur_ok),
+            CheckMetric(f"Mono / {d['sample_rate']}Hz / {exp_subtype}", f"1ch @ {','.join(subtypes)}", passed=mono_sr_ok),
+            CheckMetric("Durasi Rekaman (5.0 ±0.15s)", f"{d['duration']:.2f} s", passed=dur_ok),
         ]
         return HandlerOutcome(
             suggested_status="PASS" if passed else "FAIL",
@@ -348,32 +415,34 @@ class TcMic04Handler(BaseTestHandler):
 
         d = ctx.transport.extract_json_marker(res.stdout)
         chs = d["channels"]
-        import math
 
         snrs = [c["snr_db"] for c in chs]
         peaks = [c["peak"] for c in chs]
         clips = [c["clipped_samples"] for c in chs]
+        impulses = [c.get("impulse_count", 0) for c in chs]
         peak_dbs = [20.0 * math.log10(max(p, 1e-9)) for p in peaks]
         gain_spread_db = max(peak_dbs) - min(peak_dbs) if peak_dbs else 0.0
 
         snr_ok = all(s >= 15.0 for s in snrs)
+        impulses_ok = all(ic >= 2 for ic in impulses)
         no_clip = all(p < 0.99 and cl == 0 for p, cl in zip(peaks, clips))
         balance_ok = gain_spread_db <= 10.0
 
         st_map = {}
         for c in chs:
-            if c["clipped_samples"] > 0 or c["peak"] >= 0.99 or c["snr_db"] < 15.0:
+            if c["clipped_samples"] > 0 or c["peak"] >= 0.99 or c["snr_db"] < 15.0 or c.get("impulse_count", 0) < 2:
                 st_map[c["mic_name"]] = "FAIL"
             else:
                 st_map[c["mic_name"]] = "OK"
 
-        passed = snr_ok and no_clip and balance_ok
+        passed = snr_ok and impulses_ok and no_clip and balance_ok
         summary = (
-            f"MinSNR={min(snrs):.1f} dB, MaxPeak={max(peaks):.4f}, "
-            f"ClippedSamples={sum(clips)}, PeakSpread={gain_spread_db:.1f} dB"
+            f"MinSNR={min(snrs):.1f} dB (RMS), MinImpuls={min(impulses)}/2, "
+            f"MaxPeak={max(peaks):.4f}, ClippedSamples={sum(clips)}, PeakSpread={gain_spread_db:.1f} dB"
         )
         metrics = [
-            CheckMetric("SNR Impuls (> 15 dB)", f"Min {min(snrs):.1f} dB", passed=snr_ok),
+            CheckMetric("SNR Impuls RMS (>= 15 dB)", f"Min {min(snrs):.1f} dB", passed=snr_ok),
+            CheckMetric("2 Tepukan Terdeteksi", f"Min {min(impulses)} impuls", passed=impulses_ok),
             CheckMetric("Bebas Hard Clipping (<0.99)", f"Max Peak {max(peaks):.4f} ({sum(clips)} sat)", passed=no_clip),
             CheckMetric("Keseimbangan Gain Peak", f"Spread {gain_spread_db:.1f} dB", passed=balance_ok),
         ]
@@ -411,19 +480,17 @@ class TcMic05Handler(BaseTestHandler):
         impulse_present = min(peaks) > 0.015
         delta_ms = (max(arrivals) - min(arrivals)) if arrivals else 999.0
 
-        # Toleransi posisi tangan di tengah ±2.5 ms; dipastikan tidak ada sample slip > 10 ms
+        # Toleransi posisi tangan di tengah ±2.5 ms berbasis envelope cross-correlation relatif ke mic0
         sync_tight = delta_ms <= 2.5
-        no_slip = delta_ms < 10.0
-        passed = impulse_present and sync_tight and no_slip
+        passed = impulse_present and sync_tight
 
         summary = (
-            f"Arrival spread={delta_ms:.2f} ms (min={min(arrivals):.1f} ms, max={max(arrivals):.1f} ms), "
+            f"Envelope lag spread={delta_ms:.2f} ms (min={min(arrivals):+.2f} ms, max={max(arrivals):+.2f} ms), "
             f"MinPeak={min(peaks):.3f}"
         )
         metrics = [
             CheckMetric("Impuls Terdeteksi di 6 Ch", f"Min Peak {min(peaks):.3f}", passed=impulse_present),
-            CheckMetric("Selisih Kedatangan (<= 2.5 ms)", f"{delta_ms:.2f} ms", passed=sync_tight),
-            CheckMetric("Bebas Sample Slip (< 10 ms)", f"{delta_ms:.2f} ms", passed=no_slip),
+            CheckMetric("Sinkronisasi Amplop (<= 2.5 ms)", f"{delta_ms:.2f} ms", passed=sync_tight),
         ]
         return HandlerOutcome(
             suggested_status="PASS" if passed else "FAIL",

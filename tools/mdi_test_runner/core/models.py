@@ -14,12 +14,14 @@ HW_LEVELS = {
     "H0": 0,
     "H1": 1,
     "H2": 2,
+    "H3": 3,
 }
 
 HW_DESCRIPTIONS = {
     "H0": "H0 — Raspi Only (Tanpa Zoom H8)",
     "H1": "H1 — Raspi + Zoom H8 (Tanpa Mic)",
     "H2": "H2 — Raspi + Zoom H8 + 6 Mic Lengkap",
+    "H3": "H3 — Full E2E: Raspi + Zoom H8 + 6 Mic + Transceiver (SIYI/SDR)",
 }
 
 VALID_STATUSES = ("NOT RUN", "PASS", "FAIL", "BLOCKED", "SKIPPED")
@@ -27,7 +29,7 @@ VALID_STATUSES = ("NOT RUN", "PASS", "FAIL", "BLOCKED", "SKIPPED")
 
 def normalize_hw(hw: str) -> str:
     val = (hw or "H0").strip().upper()
-    for key in ("H0", "H1", "H2"):
+    for key in ("H0", "H1", "H2", "H3"):
         if val.startswith(key):
             return key
     return "H0"
@@ -165,6 +167,9 @@ class ConnectionConfig:
     rest_port: int = 5000
     systemd_service: str = "mdi_drone.service"
     d_max_meters: float = 1.50
+    link_type: str = "SIYI"          # "SIYI" | "SDR"
+    ground_serial_port: str = ""     # kosong = auto-detect USB serial port
+    ground_baudrate: int = 230400
 
     @property
     def rest_base_url(self) -> str:
@@ -180,12 +185,26 @@ class ConnectionConfig:
             "rest_port": self.rest_port,
             "systemd_service": self.systemd_service,
             "d_max_meters": self.d_max_meters,
+            "link_type": self.link_type,
+            "ground_serial_port": self.ground_serial_port,
+            "ground_baudrate": self.ground_baudrate,
         }
 
     @classmethod
     def from_safe_dict(cls, data: dict[str, Any]) -> "ConnectionConfig":
         cfg = cls()
-        for key in ("host", "ssh_port", "username", "remote_dir", "rest_port", "systemd_service", "d_max_meters"):
+        for key in (
+            "host",
+            "ssh_port",
+            "username",
+            "remote_dir",
+            "rest_port",
+            "systemd_service",
+            "d_max_meters",
+            "link_type",
+            "ground_serial_port",
+            "ground_baudrate",
+        ):
             if key in data and data[key] is not None:
                 setattr(cfg, key, data[key])
         return cfg

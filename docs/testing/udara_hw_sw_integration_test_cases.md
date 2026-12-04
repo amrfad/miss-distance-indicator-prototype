@@ -32,29 +32,38 @@ Karena mikrofon sering dilepas saat tidak digunakan, setiap test case mencantumk
 
 ---
 
-## 3. Matriks Ringkasan Test Case
+## 3. Matriks Ringkasan Test Case (6 Fase Alur Lapangan — 26 TC)
 
-| ID | Nama Test Case | Min. HW | Tipe | Prioritas | Status |
-| :--- | :--- | :---: | :--- | :---: | :---: |
-| [TC-HW-01](#tc-hw-01) | Deteksi Perangkat Audio di OS & `arecord` | `[H1]` | Otomatis | Critical | `[ ]` |
-| [TC-HW-02](#tc-hw-02) | Validasi Parameter Hardware Audio (`hw-params`) | `[H1]` | Otomatis | Critical | `[ ]` |
-| [TC-HW-03](#tc-hw-03) | Stabilitas Daya & Deteksi Undervoltage Raspi | `[H1]` | Otomatis | High | `[ ]` |
-| [TC-HW-04](#tc-hw-04) | Kesiapan Storage, Izin Tulis, & Suhu Awal | `[H0]` | Otomatis | High | `[ ]` |
-| [TC-MIC-01](#tc-mic-01) | Perekaman, Penyimpanan, & Pemisahan Channel WAV | `[H1]` | Otomatis | Critical | `[ ]` |
-| [TC-MIC-02](#tc-mic-02) | Uji Hening (Dead Mic, Noise Floor, DC Offset, & Hum) | `[H2]` | Semi-Manual | Critical | `[ ]` |
-| [TC-MIC-03](#tc-mic-03) | Verifikasi Mapping Fisik Channel (`mic0`–`mic5`) | `[H2]` | Semi-Manual | Critical | `[ ]` |
-| [TC-MIC-04](#tc-mic-04) | Uji Dynamic Range & Anti-Clipping | `[H2]` | Semi-Manual | High | `[ ]` |
-| [TC-MIC-05](#tc-mic-05) | Sinkronisasi Waktu Antar-Channel (*No Sample Slip*) | `[H2]` | Semi-Manual | High | `[ ]` |
-| [TC-INT-01](#tc-int-01) | Continuous Streaming Pipe & Chunking Overlap | `[H1]` | Otomatis | Critical | `[ ]` |
-| [TC-INT-02](#tc-int-02) | Pipeline Filtering (`AudioProcessor.filter_channels`) | `[H1]`/`[H2]` | Otomatis | High | `[ ]` |
-| [TC-INT-03](#tc-int-03) | Event Detection — Uji Positif & Negatif | `[H2]` | Semi-Manual | Critical | `[ ]` |
-| [TC-INT-04](#tc-int-04) | Kalkulasi TDOA & Sanity Check Fisika | `[H2]` | Semi-Manual | Critical | `[ ]` |
-| [TC-INT-05](#tc-int-05) | Siklus Start–Stop Berulang (*Session Lifecycle*) | `[H1]` | Semi-Manual | High | `[ ]` |
-| [TC-INT-06](#tc-int-06) | Konfigurasi & Status Lokal via REST API (Port 5000) | `[H0]`/`[H1]` | Otomatis | High | `[ ]` |
-| [TC-STR-01](#tc-str-01) | Real-Time Processing Budget (*Soak Test* 1–2 Menit) | `[H1]`/`[H2]` | Otomatis | Critical | `[ ]` |
-| [TC-STR-02](#tc-str-02) | Fault Handling — Device Audio Tidak Terhubung | `[H0]` | Semi-Manual | High | `[ ]` |
-| [TC-STR-03](#tc-str-03) | Fault Handling — USB Audio Terlepas Saat Rekam | `[H1]` | Manual | High | `[ ]` |
-| [TC-STR-04](#tc-str-04) | Auto-Start & Recovery `mdi_drone.service` (`systemd`) | `[H1]` | Semi-Manual | Medium | `[ ]` |
+> **Source of Truth Eksekusi:** [udara_hw_sw_integration_test_cases.xlsx](udara_hw_sw_integration_test_cases.xlsx) (dijalankan via `python tools/mdi_test_runner/main.py`). Urutan fase disusun `H0 → H1 → H2 → Destructive → H3` agar bebas cabut-colok USB berulang.
+
+| Fase | ID | Nama Test Case | Min. HW | Tipe | Prioritas |
+| :--- | :--- | :--- | :---: | :--- | :---: |
+| **1. Pre-Flight & OS** | [TC-HW-04](#tc-hw-04) | Kesiapan Environment (`.venv`, 7 Deps, Storage, Suhu, & Izin Tulis) | `[H0]` | Otomatis | High |
+| **1. Pre-Flight & OS** | [TC-INT-06A](#tc-int-06) | Live REST API (`GET`, `PATCH` IDLE Runtime+File, & Negative `400`) | `[H0]` | Otomatis | High |
+| **1. Pre-Flight & OS** | `TC-HW-05` | Pre-Flight Diagnostics Endpoint (`POST /diagnostics/run`) | `[H0]` | Otomatis | Medium |
+| **1. Pre-Flight & OS** | [TC-STR-02](#tc-str-02) | Fault Handling: Device Audio Tidak Terhubung (`exact H0`) | `[H0]` | Semi-Manual | High |
+| **1. Pre-Flight & OS** | [TC-STR-04](#tc-str-04) | Auto-Start & Recovery `mdi_drone.service` (Cold Reboot) | `[H0]` | Semi-Manual | Medium |
+| **2. Audio Interface & Streaming** | [TC-HW-01](#tc-hw-01) | Deteksi Perangkat Audio di OS, Config Match, & `dmesg` | `[H1]` | Otomatis | Critical |
+| **2. Audio Interface & Streaming** | [TC-HW-02](#tc-hw-02) | Validasi Parameter Hardware Audio (`hw-params`) | `[H1]` | Otomatis | Critical |
+| **2. Audio Interface & Streaming** | [TC-HW-03](#tc-hw-03) | Stabilitas Daya & Delta Undervoltage Raspi (Beban 10s) | `[H1]` | Otomatis | High |
+| **2. Audio Interface & Streaming** | [TC-MIC-01](#tc-mic-01) | Perekaman 5s, Ukuran File, & Ekstraksi 6 Channel `PCM_24` | `[H1]` | Otomatis | Critical |
+| **2. Audio Interface & Streaming** | [TC-INT-01](#tc-int-01) | Continuous Streaming Pipe & Chunking Overlap (20s) | `[H1]` | Otomatis | Critical |
+| **2. Audio Interface & Streaming** | [TC-INT-05](#tc-int-05) | Siklus Start–Stop Berulang (*Session Lifecycle* & Zombie Check) | `[H1]` | Otomatis | High |
+| **2. Audio Interface & Streaming** | [TC-INT-06B](#tc-int-06) | Live HTTP `409 DRONE_BUSY` saat Sedang `RECORDING` | `[H1]` | Otomatis | High |
+| **3. Kalibrasi Array Mikrofon** | [TC-MIC-02](#tc-mic-02) | Uji Hening (*Dead Mic*, *Noise Floor*, DC Offset, & Hum 50Hz) | `[H2]` | Semi-Manual | Critical |
+| **3. Kalibrasi Array Mikrofon** | [TC-MIC-03](#tc-mic-03) | Verifikasi Mapping Fisik Channel (`mic0`–`mic5` Tap Wizard) | `[H2]` | Semi-Manual | Critical |
+| **3. Kalibrasi Array Mikrofon** | [TC-MIC-04](#tc-mic-04) | Uji Dynamic Range, 2 Impuls, & Anti-Clipping | `[H2]` | Semi-Manual | High |
+| **3. Kalibrasi Array Mikrofon** | [TC-MIC-05](#tc-mic-05) | Sinkronisasi Waktu Antar-Channel (*Envelope Cross-Correlation*) | `[H2]` | Semi-Manual | High |
+| **4. Pipeline Akustik E2E** | [TC-INT-02](#tc-int-02) | Preservasi Impuls Pasca-Filter (`spectral_gating`, `comb_notch`, `passthrough`) | `[H2]` | Semi-Manual | High |
+| **4. Pipeline Akustik E2E** | [TC-INT-03](#tc-int-03) | Event Detection (Uji Positif 3 Tepukan & Uji Negatif Hening) | `[H2]` | Semi-Manual | Critical |
+| **4. Pipeline Akustik E2E** | [TC-INT-04](#tc-int-04) | Kalkulasi TDOA, Batas Fisika, & *Loop Closure Error* | `[H2]` | Semi-Manual | Critical |
+| **5. Soak & Destructive Faults** | [TC-STR-01](#tc-str-01) | Real-Time Processing Budget, RAM Stability, & Thermal Soak (90s) | `[H1]` | Otomatis | Critical |
+| **5. Soak & Destructive Faults** | [TC-STR-03](#tc-str-03) | Fault Handling: USB Audio Terlepas Saat Rekam (*Destructive*) | `[H1]` | Manual | High |
+| **6. Integrasi E2E & Transceiver** | `TC-E2E-01` | Deteksi Perangkat Transceiver (Udara & Darat) | `[H3]` | Otomatis | Critical |
+| **6. Integrasi E2E & Transceiver** | `TC-E2E-02` | Remote Command Control via Transceiver (`STATUS`, `START_REC`, `STOP_REC`) | `[H3]` | Otomatis | Critical |
+| **6. Integrasi E2E & Transceiver** | `TC-E2E-03` | Transmisi Paket TDOA Udara → Darat & Integritas Data | `[H3]` | Semi-Manual | Critical |
+| **6. Integrasi E2E & Transceiver** | `TC-E2E-04` | Full Pipeline Akustik hingga Lokalisasi 3D/2D di Darat | `[H3]` | Semi-Manual | Critical |
+| **6. Integrasi E2E & Transceiver** | `TC-E2E-05` | Ketahanan Link & Recovery saat Transceiver Terputus Sementara | `[H3]` | Manual | High |
 
 ---
 

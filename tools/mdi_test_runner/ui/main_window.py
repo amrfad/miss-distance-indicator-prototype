@@ -198,7 +198,7 @@ class TestRunnerMainWindow(QMainWindow):
 
         self._hw_group = QButtonGroup(self)
         self._hw_group.setExclusive(True)
-        for hw_code in ("H0", "H1", "H2"):
+        for hw_code in ("H0", "H1", "H2", "H3"):
             btn = QPushButton(hw_code)
             btn.setCheckable(True)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -235,7 +235,7 @@ class TestRunnerMainWindow(QMainWindow):
             self._conn.password = saved_pw
         if s.get("excel_path") and os.path.exists(s["excel_path"]):
             self._excel_path = s["excel_path"]
-        if s.get("active_hw") in ("H0", "H1", "H2"):
+        if s.get("active_hw") in ("H0", "H1", "H2", "H3"):
             self._active_hw = s["active_hw"]
 
     def _open_connection_dialog(self) -> None:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
@@ -37,6 +38,9 @@ class ConnectionSettingsDialog(QDialog):
             rest_port=config.rest_port,
             systemd_service=config.systemd_service,
             d_max_meters=config.d_max_meters,
+            link_type=config.link_type,
+            ground_serial_port=config.ground_serial_port,
+            ground_baudrate=config.ground_baudrate,
         )
         self._build_ui()
 
@@ -82,12 +86,28 @@ class ConnectionSettingsDialog(QDialog):
 
         self._txt_svc = QLineEdit(self._config.systemd_service)
 
+        self._cmb_link = QComboBox()
+        self._cmb_link.addItems(["SIYI", "SDR"])
+        idx = self._cmb_link.findText(self._config.link_type.upper())
+        if idx >= 0:
+            self._cmb_link.setCurrentIndex(idx)
+
+        self._txt_gport = QLineEdit(self._config.ground_serial_port)
+        self._txt_gport.setPlaceholderText("Kosong = auto-detect (mis. COM5)")
+
+        self._spn_baud = QSpinBox()
+        self._spn_baud.setRange(9600, 921600)
+        self._spn_baud.setValue(int(self._config.ground_baudrate))
+
         form.addRow("Host / IP:", self._txt_host)
         form.addRow("Username:", self._txt_user)
         form.addRow("SSH Password:", self._txt_pass)
         form.addRow("Remote Dir:", self._txt_rdir)
         form.addRow("Port:", ports_row)
         form.addRow("Systemd Unit:", self._txt_svc)
+        form.addRow("Link E2E (H3):", self._cmb_link)
+        form.addRow("COM Port Darat:", self._txt_gport)
+        form.addRow("Baudrate SIYI:", self._spn_baud)
         root.addLayout(form)
 
         buttons = QDialogButtonBox(
@@ -116,4 +136,7 @@ class ConnectionSettingsDialog(QDialog):
         self._config.ssh_port = int(self._spn_ssh_port.value())
         self._config.rest_port = int(self._spn_rest_port.value())
         self._config.systemd_service = self._txt_svc.text().strip() or "mdi_drone.service"
+        self._config.link_type = self._cmb_link.currentText().strip() or "SIYI"
+        self._config.ground_serial_port = self._txt_gport.text().strip()
+        self._config.ground_baudrate = int(self._spn_baud.value())
         return self._config

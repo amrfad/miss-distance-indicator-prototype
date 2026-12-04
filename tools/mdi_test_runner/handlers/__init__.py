@@ -13,6 +13,7 @@ from . import hw_os as _hw_os  # noqa: F401
 from . import mic_channel as _mic_channel  # noqa: F401
 from . import pipeline as _pipeline  # noqa: F401
 from . import stress_fault as _stress_fault  # noqa: F401
+from . import e2e_transceiver as _e2e_transceiver  # noqa: F401
 
 _FALLBACK_MANUAL = GenericManualHandler()
 
