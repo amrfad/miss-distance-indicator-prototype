@@ -1,201 +1,187 @@
 """
-Tests for darat.io.json_receiver (JsonReceiver).
+[UT-IO-19..24] Black-box tests for darat JsonReceiver framing, message forwarding, & deduplication.
+Exercises public FileTransferManager -> JsonReceiver.receive_json() flow without private method calls.
 """
 
-import os
-import sys
 import json
-import time
-import shutil
-import tempfile
-import unittest
+import threading
 from unittest.mock import MagicMock
 
-PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-if PROJECT_ROOT not in sys.path:
-    sys.path.insert(0, PROJECT_ROOT)
+import pytest
 
+from darat.core.file_transfer import FileTransferManager
 from darat.io.json_receiver import JsonReceiver
 
-
-class TestJsonReceiver(unittest.TestCase):
-
-    def setUp(self):
-        self.temp_dir = tempfile.mkdtemp()
-        self.serial_manager = MagicMock()
-        self.serial_manager.is_connected.return_value = True
-        self.file_transfer = MagicMock()
-        self.logs = []
-        self.log_cb = lambda msg: self.logs.append(msg)
-        self.receiver = JsonReceiver(
-            self.serial_manager,
-            self.file_transfer,
-            self.log_cb,
-            save_directory=self.temp_dir
-        )
-
-    def tearDown(self):
-        shutil.rmtree(self.temp_dir, ignore_errors=True)
-
-    def test_overlap_deduplication_filters_duplicate_events(self):
-        # Chunk 0 (0-8.25s): Gunshot at [7.0s, 7.4s]
-        chunk0_payload = {
-            "session_id": "session_20260822_001",
-            "events": [
-                {
-                    "event_number": 1,
-                    "chunk_timestamp": "ts_chunk0",
-                    "event_start_in_chunk": 7.0,
-                    "event_end_in_chunk": 7.4,
-                    "event_abs_start_sec": 7.0,
-                    "event_abs_end_sec": 7.4,
-                    "tdoa": {"mic0-mic1": 0.0001}
-                }
-            ]
-        }
-        res0 = self.receiver._filter_duplicate_events(chunk0_payload)
-        self.assertEqual(res0["event_count"], 1)
-
-        # Chunk 1 (7.0-15.25s): Same gunshot detected at [0.05s, 0.45s] within chunk (abs range = [7.05s, 7.45s])
-        # Plus a new gunshot at [10.0s, 10.3s]
-        chunk1_payload = {
-            "session_id": "session_20260822_001",
-            "events": [
-                {
-                    "event_number": 1,
-                    "chunk_timestamp": "ts_chunk1",  # Different timestamp!
-                    "event_start_in_chunk": 0.05,
-                    "event_end_in_chunk": 0.45,
-                    "event_abs_start_sec": 7.05,      # Overlaps with [7.0, 7.4]
-                    "event_abs_end_sec": 7.45,
-                    "tdoa": {"mic0-mic1": 0.0001}
-                },
-                {
-                    "event_number": 2,
-                    "chunk_timestamp": "ts_chunk1",
-                    "event_start_in_chunk": 3.0,
-                    "event_end_in_chunk": 3.3,
-                    "event_abs_start_sec": 10.0,
-                    "event_abs_end_sec": 10.3,
-                    "tdoa": {"mic0-mic1": 0.0002}
-                }
-            ]
-        }
-        res1 = self.receiver._filter_duplicate_events(chunk1_payload)
-        self.assertEqual(res1["event_count"], 1)
-        self.assertEqual(res1["events"][0]["event_number"], 2)
-        self.assertEqual(res1["events"][0]["event_abs_start_sec"], 10.0)
-
-    def test_rapid_burst_gunshots_not_falsely_deduplicated(self):
-        # Two distinct rapid gunshots in close succession: [7.0, 7.2] and [7.35, 7.55]
-        payload = {
-            "session_id": "session_20260822_burst",
-            "events": [
-                {
-                    "event_number": 1,
-                    "event_abs_start_sec": 7.0,
-                    "event_abs_end_sec": 7.2,
-                    "tdoa": {"mic0-mic1": 0.0001}
-                },
-                {
-                    "event_number": 2,
-                    "event_abs_start_sec": 7.35,
-                    "event_abs_end_sec": 7.55,
-                    "tdoa": {"mic0-mic1": 0.00015}
-                }
-            ]
-        }
-        res = self.receiver._filter_duplicate_events(payload)
-        self.assertEqual(res["event_count"], 2)
-        self.assertEqual(len(res["events"]), 2)
-
-    def test_legacy_deduplication_fallback(self):
-        payload1 = {
-            "events": [
-                {"chunk_timestamp": "ts1", "event_number": 1, "tdoa": {}},
-                {"chunk_timestamp": "ts1", "event_number": 2, "tdoa": {}},
-            ]
-        }
-        res1 = self.receiver._filter_duplicate_events(payload1)
-        self.assertEqual(res1["event_count"], 2)
-
-        # Second payload with one duplicate and one new
-        payload2 = {
-            "events": [
-                {"chunk_timestamp": "ts1", "event_number": 1, "tdoa": {}},
-                {"chunk_timestamp": "ts2", "event_number": 3, "tdoa": {}},
-            ]
-        }
-        res2 = self.receiver._filter_duplicate_events(payload2)
-        self.assertEqual(res2["event_count"], 1)
-        self.assertEqual(res2["events"][0]["event_number"], 3)
-
-    def test_reset_clears_dedup_cache(self):
-        payload = {
-            "session_id": "session_test",
-            "events": [
-                {"event_number": 1, "event_abs_start_sec": 5.0, "event_abs_end_sec": 5.3, "tdoa": {}},
-            ]
-        }
-        self.receiver._filter_duplicate_events(payload)
-        self.receiver.reset()
-        res = self.receiver._filter_duplicate_events(payload)
-        self.assertEqual(res["event_count"], 1)
-
-    def test_receive_once_parses_clean_json(self):
-        sample_data = {"test": 123, "events": []}
-        json_bytes = json.dumps(sample_data).encode("utf-8")
-        packet = b"[START]\n" + json_bytes + b"\n[END]\n"
-
-        saved_files = []
-        def on_saved(fp):
-            saved_files.append(fp)
-
-        self.receiver._route_data(packet)
-        ok = self.receiver.receive_json(on_saved=on_saved, continuous=False)
-        self.assertTrue(ok)
-        self.assertEqual(len(saved_files), 1)
-        with open(saved_files[0], "r") as f:
-            loaded = json.load(f)
-        self.assertEqual(loaded["test"], 123)
-
-    def test_receive_once_handles_split_start_marker(self):
-        sample_data = {"test": "split_marker", "events": []}
-        json_bytes = json.dumps(sample_data).encode("utf-8")
-
-        saved_files = []
-        def on_saved(fp):
-            saved_files.append(fp)
-
-        # Send in two parts: first part splits inside START marker
-        self.receiver._route_data(b"[START]")
-        self.receiver._route_data(b"\n" + json_bytes + b"\n[END]\n")
-
-        ok = self.receiver.receive_json(on_saved=on_saved, continuous=False)
-        self.assertTrue(ok)
-        self.assertEqual(len(saved_files), 1)
-        with open(saved_files[0], "r") as f:
-            loaded = json.load(f)
-        self.assertEqual(loaded["test"], "split_marker")
-
-    def test_message_forwarding_before_start_marker(self):
-        sample_data = {"test": "msg_fwd", "events": []}
-        json_bytes = json.dumps(sample_data).encode("utf-8")
-        packet = b"OK:Recording stopped and processed\n[START]\n" + json_bytes + b"\n[END]\n"
-
-        received_msgs = []
-        self.serial_manager.on_message_received = lambda msg: received_msgs.append(msg)
-
-        saved_files = []
-        def on_saved(fp):
-            saved_files.append(fp)
-
-        self.receiver._route_data(packet)
-        ok = self.receiver.receive_json(on_saved=on_saved, continuous=False)
-        self.assertTrue(ok)
-        self.assertEqual(len(saved_files), 1)
-        self.assertIn("OK:Recording stopped and processed", received_msgs)
+pytestmark = pytest.mark.unit
 
 
-if __name__ == "__main__":
-    unittest.main()
+def _make_packet(payload: dict) -> bytes:
+    return b"[START]\n" + json.dumps(payload).encode("utf-8") + b"\n[END]\n"
+
+
+def _receive_packets(receiver: JsonReceiver, ft: FileTransferManager, chunk_batches: list[list[bytes]]) -> list[dict]:
+    """Feed byte chunks through FileTransferManager while receive_json(continuous=False) runs."""
+    saved_payloads: list[dict] = []
+
+    def _on_saved(filepath: str) -> None:
+        with open(filepath, "r", encoding="utf-8") as f:
+            saved_payloads.append(json.load(f))
+
+    for batch in chunk_batches:
+        feeder_done = threading.Event()
+
+        def _feed(chunks=batch, done=feeder_done):
+            # Deliver chunks as soon as receive_json activates router
+            for ch in chunks:
+                ft.process_incoming_data(ch)
+            done.set()
+
+        orig_set_router = ft.set_json_router
+
+        def _hooked_set_router(cb, _orig=orig_set_router, _feed_fn=_feed):
+            _orig(cb)
+            threading.Thread(target=_feed_fn, daemon=True).start()
+
+        ft.set_json_router = _hooked_set_router  # type: ignore[method-assign]
+        try:
+            ok = receiver.receive_json(on_saved=_on_saved, continuous=False)
+            assert ok is True
+            feeder_done.wait(timeout=2.0)
+        finally:
+            ft.set_json_router = orig_set_router  # type: ignore[method-assign]
+
+    return saved_payloads
+
+
+@pytest.fixture
+def receiver_harness(tmp_path):
+    serial_mgr = MagicMock()
+    serial_mgr.is_connected.return_value = True
+    received_msgs: list[str] = []
+    serial_mgr.on_message_received = received_msgs.append
+
+    ft = FileTransferManager(log_callback=lambda _: None, save_directory=str(tmp_path))
+    rx = JsonReceiver(serial_mgr, ft, log_callback=lambda _: None, save_directory=str(tmp_path))
+    return rx, ft, received_msgs
+
+
+def test_when_clean_and_split_marker_packets_arrive_then_saves_decoded_json(receiver_harness):
+    """UT-IO-19: Single packet and split '[START]' marker across reads decode into identical JSON files."""
+    rx, ft, _ = receiver_harness
+    payload_a = {"test": 123, "events": []}
+    payload_b = {"test": "split_marker", "events": []}
+    split_packet = [b"[START]", b"\n" + json.dumps(payload_b).encode("utf-8") + b"\n[END]\n"]
+
+    saved = _receive_packets(rx, ft, [[_make_packet(payload_a)], split_packet])
+
+    assert [s["test"] for s in saved] == [123, "split_marker"]
+
+
+def test_when_text_status_precedes_start_marker_then_forwards_message_and_saves_json(receiver_harness):
+    """UT-IO-20: Text lines before [START] forward to serial_manager.on_message_received."""
+    rx, ft, msgs = receiver_harness
+    packet = b"OK:Recording stopped and processed\n" + _make_packet({"test": "msg_fwd", "events": []})
+
+    saved = _receive_packets(rx, ft, [[packet]])
+
+    assert len(saved) == 1 and saved[0]["test"] == "msg_fwd"
+    assert "OK:Recording stopped and processed" in msgs
+
+
+def test_when_overlapping_chunk_event_arrives_then_duplicate_is_dropped(receiver_harness):
+    """UT-IO-21: Duplicate event overlapping [7.0, 7.4] vs [7.05, 7.45] in same session is dropped."""
+    rx, ft, _ = receiver_harness
+    chunk0 = {
+        "session_id": "session_20260822_001",
+        "events": [
+            {
+                "event_number": 1,
+                "chunk_timestamp": "ts_chunk0",
+                "event_abs_start_sec": 7.0,
+                "event_abs_end_sec": 7.4,
+                "tdoa": {"mic0-mic1": 0.0001},
+            }
+        ],
+    }
+    chunk1 = {
+        "session_id": "session_20260822_001",
+        "events": [
+            {
+                "event_number": 1,
+                "chunk_timestamp": "ts_chunk1",
+                "event_abs_start_sec": 7.05,
+                "event_abs_end_sec": 7.45,
+                "tdoa": {"mic0-mic1": 0.0001},
+            },
+            {
+                "event_number": 2,
+                "chunk_timestamp": "ts_chunk1",
+                "event_abs_start_sec": 10.0,
+                "event_abs_end_sec": 10.3,
+                "tdoa": {"mic0-mic1": 0.0002},
+            },
+        ],
+    }
+
+    saved = _receive_packets(rx, ft, [[_make_packet(chunk0)], [_make_packet(chunk1)]])
+
+    assert saved[0]["event_count"] == 1
+    assert saved[1]["event_count"] == 1
+    assert saved[1]["events"][0]["event_number"] == 2
+    assert saved[1]["events"][0]["event_abs_start_sec"] == 10.0
+
+
+def test_when_rapid_burst_events_do_not_overlap_then_both_preserved(receiver_harness):
+    """UT-IO-22: Distinct rapid burst gunshots ([7.0, 7.2] and [7.35, 7.55]) are not falsely merged."""
+    rx, ft, _ = receiver_harness
+    payload = {
+        "session_id": "session_burst",
+        "events": [
+            {"event_number": 1, "event_abs_start_sec": 7.0, "event_abs_end_sec": 7.2, "tdoa": {"mic0-mic1": 0.0001}},
+            {"event_number": 2, "event_abs_start_sec": 7.35, "event_abs_end_sec": 7.55, "tdoa": {"mic0-mic1": 0.00015}},
+        ],
+    }
+
+    saved = _receive_packets(rx, ft, [[_make_packet(payload)]])
+
+    assert saved[0]["event_count"] == 2
+    assert len(saved[0]["events"]) == 2
+
+
+def test_when_legacy_chunks_without_abs_times_arrive_then_dedups_by_timestamp_and_event_num(receiver_harness):
+    """UT-IO-23: Legacy payloads lacking abs timestamps fall back to (chunk_timestamp, event_number) dedup."""
+    rx, ft, _ = receiver_harness
+    p1 = {
+        "events": [
+            {"chunk_timestamp": "ts1", "event_number": 1, "tdoa": {}},
+            {"chunk_timestamp": "ts1", "event_number": 2, "tdoa": {}},
+        ]
+    }
+    p2 = {
+        "events": [
+            {"chunk_timestamp": "ts1", "event_number": 1, "tdoa": {}},
+            {"chunk_timestamp": "ts2", "event_number": 3, "tdoa": {}},
+        ]
+    }
+
+    saved = _receive_packets(rx, ft, [[_make_packet(p1)], [_make_packet(p2)]])
+
+    assert saved[0]["event_count"] == 2
+    assert saved[1]["event_count"] == 1
+    assert saved[1]["events"][0]["event_number"] == 3
+
+
+def test_when_reset_called_then_previously_seen_event_is_accepted_again(receiver_harness):
+    """UT-IO-24: reset() clears deduplication memory for a new session."""
+    rx, ft, _ = receiver_harness
+    payload = {
+        "session_id": "session_test",
+        "events": [{"event_number": 1, "event_abs_start_sec": 5.0, "event_abs_end_sec": 5.3, "tdoa": {}}],
+    }
+
+    saved_before = _receive_packets(rx, ft, [[_make_packet(payload)]])
+    rx.reset()
+    saved_after = _receive_packets(rx, ft, [[_make_packet(payload)]])
+
+    assert saved_before[0]["event_count"] == 1
+    assert saved_after[0]["event_count"] == 1

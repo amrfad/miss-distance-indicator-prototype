@@ -1,94 +1,59 @@
-"""
-Tests README — Cara Menjalankan dan Struktur Test Suite
+# Testing Guide — MDI Prototype
 
-## Struktur
-```
-tests/
-├── README.md                  ← file ini
-├── darat/
-│   ├── fixtures/
-│   │   ├── sample_tdoa.json   ← JSON TDOA fixture (2 events, 6 mics)
-│   │   └── sample_results.txt ← Results fixture untuk visualize test
-│   ├── test_process_json_tdoa.py  ← Tests untuk TDOA processing
-│   └── test_file_transfer.py      ← Tests untuk file transfer state machine
-└── udara/
-    └── test_tdoa.py               ← Tests untuk GCC-PHAT & cross-correlation
-```
+Pengujian di repositori ini dibagi menjadi **2 tier yang terpisah tegas**:
 
-## Prasyarat
-Install dependencies darat:
-```bash
-pip install numpy scipy matplotlib pyserial
-```
+1. **Automated Suite (`tests/`)** — Dijalankan via `pytest` di mesin pengembangan/CI tanpa hardware fisik.
+2. **HIL & Field Acceptance Runner (`tools/mdi_test_runner/`)** — Aplikasi desktop PySide6 untuk pengujian Hardware-in-the-Loop (Raspberry Pi + Zoom H8 + 6 Mic) berbasis workbook kanonik `docs/testing/udara_hw_sw_integration_test_cases.xlsx`.
 
-Install dependencies udara (untuk test_tdoa):
-```bash
-pip install numpy scipy
+---
+
+## Menjalankan Automated Tests (`pytest`)
+
+Konfigurasi terpusat berada di [`pyproject.toml`](../pyproject.toml) (`testpaths = ["tests"]`, `pythonpath = [".", "udara"]`), sehingga **tidak perlu** mengatur `PYTHONPATH` secara manual:
+
+```powershell
+# Seluruh automated suite
+pytest -v
+
+# Fast feedback loop (unit & protokol murni, tanpa GUI offscreen / IPC subprocess)
+pytest -m "not gui and not integration"
+
+# Per subsistem / modul
+pytest tests/udara/ -v
+pytest tests/darat/ -v
+pytest tests/tools/ -v
 ```
 
-## Menjalankan Semua Tests
-Dari root `Prototype/`:
-```bash
-# Semua tests sekaligus
-python -m pytest tests/ -v
-
-# Hanya darat
-python -m pytest tests/darat/ -v
-
-# Hanya udara
-python -m pytest tests/udara/ -v
+### Menjalankan HIL & Semi-Manual Field Runner
+```powershell
+$env:MDI_TEST_SSH_PASS = "<password_ssh_raspi>"   # opsional
+python tools/mdi_test_runner/main.py
 ```
 
-Atau tanpa pytest (stdlib saja):
-```bash
-python tests/darat/test_process_json_tdoa.py
-python tests/darat/test_file_transfer.py
-python tests/udara/test_tdoa.py
-```
+---
 
-## Apa yang Diuji
+## Peta Kategori Non-Redundan (Siap Dicatat ke Excel)
 
-### test_process_json_tdoa.py
-| Test | Tujuan |
-|------|--------|
-| TestBucherMisra3D | Solver mengembalikan solusi valid, error handling |
-| TestClusterSolutions | Clustering benar, sorted by size desc |
-| TestClusterSolutions.test_dead_code_not_present | **Verifikasi dead code sudah dihapus** |
-| TestProcessEventTdoa | Processing 2-event fixture tidak crash |
-| TestSaveResultsToFile | Output file format benar |
+Setiap test memiliki ID kategori terstruktur pada docstring-nya agar mudah direkap ke Excel:
 
-### test_file_transfer.py
-| Test | Tujuan |
-|------|--------|
-| TestGetFileType | Mapping ext → string (no duplication) |
-| TestFileTransferManager.test_handle_file_start_* | State machine transition |
-| TestFileTransferManager.test_handle_file_end_* | File disimpan dengan benar |
-| TestFileTransferManager.test_json_router_* | JSON routing mechanism |
+| Kode ID | Layer | Kategori | Subsistem | File Target |
+| :---: | :---: | :--- | :---: | :--- |
+| `UT-DSP-xx` | L1 Unit | Audio DSP, Noise Filter, & Event Detection | Udara | `tests/udara/test_audio_processor.py`, `tests/udara/test_filters.py`, `tests/udara/test_event_detector.py` |
+| `UT-TDOA-xx` | L1 Unit | Estimasi TDOA (GCC-PHAT & ECCCT) | Udara | `tests/udara/test_tdoa.py`, `tests/udara/test_eccct.py` |
+| `UT-SSL-xx` | L1 Unit | Sound Source Localization & Kalibrasi Geometri | Darat | `tests/darat/test_ssl_solvers.py`, `tests/darat/test_calibration.py` |
+| `UT-CFG-xx` | L1 Unit | Manajemen Konfigurasi | Udara & Darat | `tests/udara/test_drone_config.py`, `tests/darat/test_ground_config.py` |
+| `UT-IO-xx` | L2 Protocol | Protokol Serial, File Transfer, JSON Framing, & Session Merge | Udara & Darat | `tests/udara/test_serial_protocol.py`, `tests/darat/test_file_transfer.py`, `tests/darat/test_json_receiver.py`, `tests/darat/test_session_merger.py` |
+| `IT-COM-xx` | L2 Integration | Integrasi Komunikasi (Air/Ground SDR IPC & Pipeline Darat) | Udara & Darat | `tests/udara/test_air_sdr_link.py`, `tests/darat/test_sdr_bridge.py`, `tests/darat/test_integration_darat.py` |
+| `IT-GUI-xx` | L2 GUI | Antarmuka Desktop PySide6 (Offscreen) | Darat | `tests/darat/test_ui_command_page.py`, `tests/darat/test_ui_config_panel.py`, `tests/darat/test_ui_visualize_2d.py` |
+| `IT-TOOL-xx` | L2 Tooling | Validasi Test Runner & Katalog Excel | Tools | `tests/tools/test_mdi_test_runner.py` |
+| `TC-HW/MIC/INT/STR` | L3 HIL | Integrasi HW-SW Raspi + Zoom H8 + 6 Mic | Udara (HW) | `tools/mdi_test_runner/` + `docs/testing/udara_hw_sw_integration_test_cases.xlsx` |
 
-### test_tdoa.py (udara)
-| Test | Tujuan |
-|------|--------|
-| TestGccPhat | GCC-PHAT akurat untuk delay yang diketahui |
-| TestCrossCorrelation | Cross-correlation basic |
-| TestCalculateAllTdoa | C(n,2) pasangan, format key, silent signal |
+---
 
-## Coverage Saat Ini
-Modul yang di-cover:
-- ✅ `refactored/darat/process_json_tdoa.py` — 80%+ coverage
-- ✅ `refactored/darat/file_transfer.py` — 90%+ coverage
-- ✅ `refactored/udara/drone_system/tdoa.py` — 90%+ coverage
+## Aturan Anti-Slop Saat Menambah Test Baru
 
-Modul yang perlu hardware/GUI (belum di-cover):
-- ⏳ `serial_manager.py` — perlu hardware serial port
-- ⏳ `json_receiver.py` — perlu mock serial + threading
-- ⏳ `screens/*.py` — perlu Tkinter display (headless tidak supported)
-- ⏳ `recorder.py` — perlu arecord (Linux only)
-- ⏳ `detector.py` — perlu file WAV audio
-
-## Menambah Test Baru
-1. Buat file `test_<module>.py` di `tests/darat/` atau `tests/udara/`
-2. Tambahkan `sys.path.insert` ke `refactored/darat/` atau `refactored/udara/`
-3. Gunakan `unittest.TestCase` atau pytest style
-4. Gunakan fixtures di `fixtures/` untuk data test
-5. Jalankan `python -m pytest tests/ -v` untuk verifikasi
-"""
+1. **Uji kontrak publik (Black-Box)**, bukan method/atribut privat (`_helper` atau `_cache`).
+2. **Jangan gunakan `time.sleep()`** untuk sinkronisasi IPC/thread — gunakan `threading.Event.wait(timeout=...)` atau polling ber-timeout (`time.monotonic()`).
+3. **Wajib deterministic**: gunakan `np.random.default_rng(<seed>)` atau factory di `tests/helpers/` (`signal_factories.py`, `tdoa_factories.py`, `chunk_factories.py`).
+4. **Isolasi disk & state**: gunakan `tmp_path` Pytest dan fixture reset untuk singleton (seperti `get_global_config_manager()`).
+5. **Padatkan variasi input** menggunakan `@pytest.mark.parametrize` dan beri marker `unit`, `integration`, atau `gui`.

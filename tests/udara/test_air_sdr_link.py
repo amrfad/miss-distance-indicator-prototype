@@ -1,31 +1,32 @@
 """
-Tests for udara/drone_system/io/air_sdr_link.py
-
-AirSdrLink is the drone-side IPC client for the headless SDR Air daemon. These
-tests use a fake in-process TCP server so they never need radioconda, a USRP,
-or the real daemon.
+[IT-COM-01..05] Integration tests for udara AirSdrLink over in-process TCP IPC.
 """
 
 import json
-import os
 import socket
-import sys
 import threading
 import time
-import unittest
+from typing import Callable
 from unittest.mock import patch
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "udara"))
+import pytest
 
 from drone_system.io.air_sdr_link import AirSdrLink
 
+pytestmark = pytest.mark.integration
+
+
+def _wait_until(predicate: Callable[[], bool], timeout: float = 2.0, step: float = 0.01) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(step)
+    return False
+
 
 class FakeDaemon:
-    """Minimal stand-in for air_unit_headless.py's IpcServer.
-
-    Accepts any number of connections because ``AirSdrLink.connect`` first
-    probes the port with a short-lived connection before opening the real one.
-    """
+    """Minimal in-process TCP server simulating air_unit_headless.py IPC."""
 
     def __init__(self):
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -48,12 +49,10 @@ class FakeDaemon:
                 break
             with self._lock:
                 self._clients.append(client)
-            threading.Thread(
-                target=self._serve, args=(client,), daemon=True
-            ).start()
+            threading.Thread(target=self._serve, args=(client,), daemon=True).start()
 
     def _serve(self, client: socket.socket):
-        client.settimeout(0.5)
+        client.settimeout(0.2)
         buffer = ""
         while self._running:
             try:
@@ -90,10 +89,7 @@ class FakeDaemon:
         elif action == "SOURCE":
             self._send(client, {"event": "SOURCE_SET", "path": message.get("path", "")})
         elif action == "STATUS":
-            self._send(
-                client,
-                {"event": "STATUS", "state": "IDLE", "recording": False},
-            )
+            self._send(client, {"event": "STATUS", "state": "IDLE", "recording": False})
         elif action == "DISCONNECT":
             self._send(client, {"event": "DISCONNECTED"})
 
@@ -105,7 +101,6 @@ class FakeDaemon:
             pass
 
     def push(self, event: dict) -> None:
-        """Simulate an unsolicited daemon event (e.g. START_REC from RF)."""
         with self._lock:
             clients = list(self._clients)
         for client in clients:
@@ -126,78 +121,75 @@ class FakeDaemon:
             pass
 
 
-class TestAirSdrLink(unittest.TestCase):
-
-    def setUp(self):
-        self.daemon = FakeDaemon()
-        # Keep the config patch active for the whole test: AirSdrLink re-reads
-        # the config inside connect(), not only in __init__.
-        self._patcher = patch(
-            "drone_system.io.air_sdr_link.get_global_config_manager"
-        )
-        manager = self._patcher.start()
+@pytest.fixture
+def air_sdr_env(tmp_path):
+    daemon = FakeDaemon()
+    links: list[AirSdrLink] = []
+    with patch("drone_system.io.air_sdr_link.get_global_config_manager") as manager:
         manager.return_value.get_config.return_value = {
             "sdr_ipc_host": "127.0.0.1",
-            "sdr_air_ipc_port": self.daemon.port,
+            "sdr_air_ipc_port": daemon.port,
             "sdr_mock_mode": True,
             "sdr_python_path": "",
-            "base_output_dir": "/tmp/drone_recordings",
+            "base_output_dir": str(tmp_path / "drone_recordings"),
             "sdr_air_input_file": "",
         }
-        self.link: AirSdrLink | None = None
 
-    def tearDown(self):
-        if self.link is not None:
-            self.link.disconnect()
-        self._patcher.stop()
-        self.daemon.stop()
+        def make_link(on_start=None, on_stop=None) -> AirSdrLink:
+            link = AirSdrLink(on_start=on_start, on_stop=on_stop, log=lambda *_: None)
+            links.append(link)
+            return link
 
-    def _make_link(self, on_start=None, on_stop=None) -> AirSdrLink:
-        self.link = AirSdrLink(
-            on_start=on_start, on_stop=on_stop, log=lambda *_: None
-        )
-        return self.link
+        yield daemon, make_link
 
-    def test_connect_sends_connect_and_source(self):
-        link = self._make_link()
-        self.assertTrue(link.connect())
-        self.assertTrue(link.is_connected())
-
-        actions = [m.get("action") for m in self.daemon.received]
-        self.assertIn("CONNECT", actions)
-        self.assertIn("SOURCE", actions)
-
-    def test_status_request(self):
-        link = self._make_link()
-        link.connect()
-        link.request_status()
-        time.sleep(0.3)
-        self.assertIn("STATUS", [m.get("action") for m in self.daemon.received])
-
-    def test_start_rec_event_fires_callback(self):
-        fired = []
-        link = self._make_link(on_start=lambda: fired.append("start"))
-        link.connect()
-        self.daemon.push({"event": "START_REC"})
-        time.sleep(0.4)
-        self.assertEqual(fired, ["start"])
-
-    def test_stop_rec_event_fires_callback(self):
-        fired = []
-        link = self._make_link(on_stop=lambda: fired.append("stop"))
-        link.connect()
-        self.daemon.push({"event": "STOP_REC"})
-        time.sleep(0.4)
-        self.assertEqual(fired, ["stop"])
-
-    def test_unknown_event_does_not_crash(self):
-        link = self._make_link()
-        link.connect()
-        self.daemon.push({"event": "SOMETHING_ELSE", "detail": 1})
-        self.daemon.push({"event": "LOG", "message": "hello"})
-        time.sleep(0.3)
-        self.assertTrue(link.is_connected())
+    for link in links:
+        link.disconnect()
+    daemon.stop()
 
 
-if __name__ == "__main__":
-    unittest.main()
+def test_when_connect_called_then_sends_connect_and_source_commands(air_sdr_env):
+    """IT-COM-01: AirSdrLink sends CONNECT and SOURCE handshake messages upon connecting."""
+    daemon, make_link = air_sdr_env
+    link = make_link()
+
+    assert link.connect() is True
+    assert link.is_connected() is True
+    assert _wait_until(lambda: {"CONNECT", "SOURCE"}.issubset({m.get("action") for m in daemon.received}))
+
+
+def test_when_status_requested_then_daemon_receives_status_command(air_sdr_env):
+    """IT-COM-02: request_status transmits STATUS command over active IPC socket."""
+    daemon, make_link = air_sdr_env
+    link = make_link()
+    link.connect()
+
+    link.request_status()
+
+    assert _wait_until(lambda: "STATUS" in [m.get("action") for m in daemon.received])
+
+
+@pytest.mark.parametrize("event_name,cb_kwarg", [("START_REC", "on_start"), ("STOP_REC", "on_stop")])
+def test_when_daemon_pushes_record_event_then_fires_matching_callback(air_sdr_env, event_name, cb_kwarg):
+    """IT-COM-03: Unsolicited START_REC/STOP_REC events trigger registered callbacks."""
+    daemon, make_link = air_sdr_env
+    done = threading.Event()
+    link = make_link(**{cb_kwarg: done.set})
+    link.connect()
+
+    daemon.push({"event": event_name})
+
+    assert done.wait(timeout=2.0)
+
+
+def test_when_unknown_daemon_event_received_then_connection_remains_healthy(air_sdr_env):
+    """IT-COM-04: Unrecognized events are ignored without dropping connection; subsequent STATUS works."""
+    daemon, make_link = air_sdr_env
+    link = make_link()
+    link.connect()
+
+    daemon.push({"event": "SOMETHING_ELSE", "detail": 1})
+    daemon.push({"event": "LOG", "message": "hello"})
+    link.request_status()
+
+    assert _wait_until(lambda: "STATUS" in [m.get("action") for m in daemon.received])
+    assert link.is_connected() is True

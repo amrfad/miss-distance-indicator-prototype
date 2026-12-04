@@ -92,16 +92,22 @@ Prototype/
 │           ├── base_filter.py    ← Kelas dasar plugin filter audio
 │           ├── builtin_filters/  ← Filter bawaan (Spectral Gating, Wiener, dll)
 │           └── custom_filters/   ← Filter kustom eksternal
-└── tests/
-```
-    ├── README.md
-    ├── darat/
-    │   ├── fixtures/sample_tdoa.json
-    │   ├── fixtures/sample_results.txt
-    │   ├── test_process_json_tdoa.py
-    │   └── test_file_transfer.py
-    └── udara/
-        └── test_tdoa.py
+├── pyproject.toml                ← Konfigurasi terpusat pytest (testpaths, pythonpath, markers)
+├── docs/testing/                 ← Workbook Excel & dokumentasi test kanonik
+│   ├── automated_test_cases.xlsx                 ← Katalog automated tests (hasil generator)
+│   ├── udara_hw_sw_integration_test_cases.xlsx   ← Katalog 19 TC HIL Udara (Source of Truth)
+│   └── udara_hw_sw_integration_test_cases.md
+├── tools/
+│   ├── export_automated_tests_excel.py           ← Generator Excel dari AST tests/ + pytest junitxml
+│   └── mdi_test_runner/                          ← Aplikasi desktop PySide6 HIL & Semi-Manual Runner
+└── tests/                        ← SATU-SATUNYA rumah automated tests (pytest)
+    ├── README.md                 ← Panduan 2-tier testing & peta 8 kategori
+    ├── conftest.py               ← Fixture global (librosa fallback, qapp offscreen, fixtures_dir)
+    ├── fixtures/                 ← Static read-only fixtures (sample_tdoa.json, sample_results.txt)
+    ├── helpers/                  ← Factories deterministik (signal, tdoa, chunk)
+    ├── darat/                    ← Unit, SSL, IO, IPC, & GUI offscreen Darat
+    ├── udara/                    ← Unit, DSP, TDOA, config, serial, & Air SDR Link Udara
+    └── tools/                    ← Automated tests untuk mdi_test_runner
 ```
 
 ---
@@ -250,26 +256,78 @@ mapping = {
 
 ---
 
-## 8. Testing
+## 8. Testing — Arsitektur 2-Tier & Standar Anti-Slop
 
-### Menjalankan Tests
-```bash
-# Dari root Prototype/
-python tests/darat/test_process_json_tdoa.py   # 16 tests
-python tests/darat/test_file_transfer.py        # 18 tests
-python tests/udara/test_tdoa.py                 # ~10 tests (butuh numpy, scipy)
+### 8.1 Perbedaan `tests/` vs `tools/mdi_test_runner/`
+
+Pengujian di repositori ini dibagi menjadi **2 tier yang terpisah tegas**. **JANGAN** membuat folder test baru (misal `tests_automated/`) dan **JANGAN** mencampur keduanya:
+
+| Aspek | `tests/` (Automated Suite) | `tools/mdi_test_runner/` (HIL & Field Runner) |
+|-------|----------------------------|-----------------------------------------------|
+| **Tujuan** | Verifikasi cepat logika software, DSP, SSL, protokol, IPC, & GUI offscreen | Pengujian integrasi **Hardware-in-the-Loop (HIL)** & *field acceptance* di Raspberry Pi + Zoom H8 + 6 Mic |
+| **Runner** | `pytest` (konfigurasi di `pyproject.toml`) | Aplikasi desktop PySide6 (`python tools/mdi_test_runner/main.py`) |
+| **Ketergantungan HW** | **Nol** (berjalan di Windows/Linux/CI tanpa Raspi & tanpa mic fisik) | Membutuhkan Raspberry Pi via SSH + REST API port 5000 (`H0` / `H1` / `H2`) |
+| **Interaksi Manusia** | Sepenuhnya otomatis & non-interaktif | Otomatis + Semi-Manual + Assisted Manual (wizard ketuk mic 0..5, cabut USB, live 6-ch meter, verdict operator) |
+| **Katalog Excel** | `docs/testing/automated_test_cases.xlsx` (dibangkitkan dari kode via `tools/export_automated_tests_excel.py`) | `docs/testing/udara_hw_sw_integration_test_cases.xlsx` (*Excel as Source of Truth*, writeback hasil uji) |
+
+### 8.2 Menjalankan Tests & Sinkronisasi Excel
+
+Berkat `pyproject.toml` (`testpaths = ["tests"]`, `pythonpath = [".", "udara"]`), **`pytest` dijalankan langsung dari root tanpa perlu set `PYTHONPATH` manual**:
+
+```powershell
+# Seluruh automated suite (unit, protokol, integrasi, GUI offscreen)
+pytest -v
+
+# Fast feedback loop (hanya unit & protokol, tanpa GUI / subprocess IPC)
+pytest -m "not gui and not integration"
+
+# Per subsistem
+pytest tests/udara/ -v
+pytest tests/darat/ -v
+pytest tests/tools/ -v
+
+# Generate / update workbook Excel automated test cases + status PASS/FAIL terbaru
+python tools/export_automated_tests_excel.py
+
+# Jalankan HIL & Semi-Manual Field Runner (ke Raspberry Pi)
+python tools/mdi_test_runner/main.py
 ```
 
-### Menambah Test Baru
-- Buat di `tests/darat/` atau `tests/udara/`
-- Gunakan pattern `sys.path.insert(0, "...")` + import sebagai package `darat.xxx` atau `drone_system.xxx`
-- Lihat `tests/README.md` untuk detail lengkap
+### 8.3 Cara Membuat Test Case yang Baik (Aturan Wajib Anti-Slop)
 
-### Modul yang Tidak Dapat Di-test Otomatis
-- `ui/*.py` — perlu lingkungan desktop PyQt6 aktif
-- `serial_manager.py` / `serial_handler.py` — perlu hardware serial
-- `recorder.py` — perlu arecord (Linux only)
-- `json_receiver.py` — perlu mock threading + serial
+Saat menambah atau memodifikasi test di `tests/`, ikuti aturan **Contract-First / Anti-Slop** berikut agar terhindar dari *tautological tests* ("data leak" dari implementasi):
+
+1. **Uji Kontrak Publik & Invariant Fisika (Black-Box), Bukan Implementasi Internal:**
+   - Panggil API publik (misal `EventDetector.detect_events()`, `JsonReceiver.receive_json()`, `process_event_tdoa()`) dan verifikasi *observable output* (return value, callback, file di disk).
+   - **Hindari** menguji method/atribut privat (`_merge_events`, `_buffer`, `_dedup_cache`) kecuali untuk fungsi matematika murni yang memang menjadi kontrak solver.
+2. **Dilarang Menulis Test Tautologis atau Toleransi Karet:**
+   - **Jangan** membuat test yang hanya mengecek tipe return (`assertIsInstance(x, float)`) jika fungsi itu sudah punya test akurasi numerik.
+   - **Jangan** mengakali input agar test selalu lulus (misal memanggil `get_file_type(".MP4".lower())` yang hanya mengetes `.lower()` milik Python).
+   - **Jangan** memberi toleransi longgar yang tidak masuk akal secara fisika (misal `+ 0.1` detik pada TDOA = toleransi 34 meter). Gunakan batas fisika nyata (misal `3 / FS` untuk GCC-PHAT atau `< 0.05 m` untuk SSL).
+   - **Mutation Mental Check:** Tanyakan *"Jika tanda minus dibalik, threshold digeser, atau state lupa di-reset, apakah test ini benar-benar FAIL?"* Jika tetap PASS, perbaiki assertion-nya.
+3. **Wajib Deterministik & Terisolasi:**
+   - Gunakan `np.random.default_rng(<seed>)` atau factory di `tests/helpers/` (`signal_factories.py`, `tdoa_factories.py`, `chunk_factories.py`) — **jangan** `np.random.randn()` tanpa seed.
+   - Gunakan fixture `tmp_path` untuk file sementara — **jangan** menulis ke `tempfile.gettempdir()` global.
+   - Reset singleton (seperti `get_global_config_manager()`) menggunakan fixture `autouse=True` dengan `yield`.
+4. **Dilarang `time.sleep()` untuk Sinkronisasi & Dilarang `sys.path.insert()`:**
+   - Untuk IPC/thread/subprocess, gunakan `threading.Event.wait(timeout=...)` atau polling loop berbasis `time.monotonic()`.
+   - Jangan menambah `sys.path.insert(...)` atau `unittest.TestCase` boilerplate; gunakan `pytest` murni.
+5. **Padatkan Variasi Input & Beri Metadata Siap-Excel:**
+   - Gabungkan variasi input sejenis dengan `@pytest.mark.parametrize`.
+   - Beri marker modul/fungsi (`unit`, `integration`, atau `gui`).
+   - Awali docstring fungsi test dengan **ID kategori non-redundan** agar otomatis terpetakan oleh `tools/export_automated_tests_excel.py`:
+     - `UT-DSP-xx` (DSP, filter, event detector Udara)
+     - `UT-TDOA-xx` (GCC-PHAT & ECCCT Udara)
+     - `UT-SSL-xx` (Solver SSL & kalibrasi Darat)
+     - `UT-CFG-xx` (ConfigManager Udara & Darat)
+     - `UT-IO-xx` (Serial protocol, file transfer, JSON receiver, session merger)
+     - `IT-COM-xx` (Integrasi SDR IPC & pipeline end-to-end)
+     - `IT-GUI-xx` (PySide6 offscreen GUI Darat)
+     - `IT-TOOL-xx` (Validasi `mdi_test_runner` & katalog Excel)
+   - Setelah menambah test baru, jalankan `pytest -v` lalu perbarui katalog dengan `python tools/export_automated_tests_excel.py`.
+
+> [!TIP]
+> Untuk detail lengkap peta file dan contoh, lihat `tests/README.md`. Untuk menambah test case HIL baru di hardware Raspi, tambahkan baris pada `docs/testing/udara_hw_sw_integration_test_cases.xlsx` (dan opsional buat handler di `tools/mdi_test_runner/handlers/`).
 
 ---
 

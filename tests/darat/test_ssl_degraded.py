@@ -9,7 +9,7 @@ import pytest
 from darat.localization import ssl_registry
 from darat.localization.builtin_ssl import nlls_2d, rotating_multilat_2d, chan_ho_2d
 from darat.localization.process_json_tdoa import process_event_tdoa
-from tests_automated.helpers.tdoa_factories import (
+from tests.helpers.tdoa_factories import (
     PROTOTYPE_MIC_POSITIONS,
     build_ideal_tdoa,
 )

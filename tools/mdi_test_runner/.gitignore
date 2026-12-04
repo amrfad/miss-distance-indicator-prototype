@@ -1,0 +1,4 @@
+# Local user settings and runtime logs (never commit credentials/logs)
+.local_settings.json
+runs/
+__pycache__/

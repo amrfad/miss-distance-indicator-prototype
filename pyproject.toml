@@ -1,0 +1,13 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "udara"]
+addopts = "-ra"
+markers = [
+    "unit: fast pure-Python/DSP unit tests without hardware or GUI",
+    "gui: PySide6 desktop UI tests running under offscreen platform",
+    "integration: multi-module or subprocess IPC integration tests",
+    "slow: longer-running tests",
+]
+filterwarnings = [
+    "ignore::DeprecationWarning",
+]
