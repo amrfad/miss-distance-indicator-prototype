@@ -78,3 +78,35 @@ def test_when_comports_populated_then_bluetooth_filtered_and_usb_labeled(qapp, m
     assert "COM4" not in item_data
     assert panel.serial_port.currentText() == "COM3 — Silicon Labs CP210x USB to UART Bridge"
     assert panel._get_serial_port_value() == "COM3"
+
+
+def test_when_comm_backend_toggled_then_sdr_and_serial_containers_switch_visibility(qapp):
+    """IT-GUI-09: Toggling comm_backend between SERIAL and SDR switches container visibility."""
+    panel = LaptopConfigPanel()
+    assert panel._sdr_container.isHidden() is True
+    assert panel._serial_container.isHidden() is False
+
+    panel.comm_backend.setCurrentText("SDR")
+    assert panel._sdr_container.isHidden() is False
+    assert panel._serial_container.isHidden() is True
+
+    panel.set_config({"comm_backend": "SERIAL"})
+    assert panel._sdr_container.isHidden() is True
+    assert panel._serial_container.isHidden() is False
+
+
+def test_when_sdr_and_multilat_schema_fields_set_then_ui_roundtrips_values(qapp):
+    """IT-GUI-10: SDR and multilateration config fields round-trip cleanly through LaptopConfigPanel."""
+    panel = LaptopConfigPanel()
+    panel.set_config({
+        "comm_backend": "SDR",
+        "sdr_ipc_host": "127.0.0.2",
+        "sdr_connect_timeout": 45.0,
+        "multilat_aggregate": "mean",
+        "multilat_max_norm": 350.0,
+    })
+    ui_vals = panel._get_values_from_ui()
+    assert ui_vals["sdr_ipc_host"] == "127.0.0.2"
+    assert ui_vals["sdr_connect_timeout"] == 45.0
+    assert ui_vals["multilat_aggregate"] == "mean"
+    assert ui_vals["multilat_max_norm"] == 350.0
