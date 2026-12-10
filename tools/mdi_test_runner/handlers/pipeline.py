@@ -192,7 +192,7 @@ try:
     ap = AudioProcessor(output_format=prof["format"])
     orig_files, data, actual_sr, _ = ap.extract_channels(raw_wav, work, sr_override=sr, channel_indices=take_idx)
 
-    available = list(filter_registry.list_filters())
+    available = list(filter_registry.list_available_methods())
     target_methods = [m for m in ("spectral_gating", "comb_notch", "passthrough") if m in available]
     if not target_methods:
         target_methods = available[:3]
@@ -560,8 +560,13 @@ class TcInt06AHandler(BaseTestHandler):
             and c_fs == 200 and isinstance(b_fs, dict) and b_fs.get("success") is True
         )
 
-        orig_ratio = float(((b_cf.get("data") or {}).get("detect_ratio", 4.0)) if isinstance(b_cf, dict) else 4.0)
-        test_ratio = 4.37 if abs(orig_ratio - 4.37) > 0.05 else 4.19
+        cfg_data = (b_cf.get("data") or {}) if isinstance(b_cf, dict) else {}
+        orig_ratio = float(cfg_data.get("detect_ratio", 0.20))
+        filter_ratio = float(cfg_data.get("filter_ratio", 0.40))
+        upper_bound = min(1.0, filter_ratio)
+        cand_a = round(min(upper_bound, 0.25), 2)
+        cand_b = round(max(0.05, min(upper_bound, 0.15)), 2)
+        test_ratio = cand_a if abs(orig_ratio - cand_a) > 0.02 else cand_b
         c_pt, b_pt = ctx.transport.rest_request("PATCH", "/config", json_body={"detect_ratio": test_ratio}, timeout=5.0)
 
         # Verifikasi runtime memory via GET /config ulang + JSON parsing pada file override
@@ -648,7 +653,7 @@ try:
         time.sleep(1.5)
         req = urllib.request.Request(
             f"http://127.0.0.1:{port}/config",
-            data=_json.dumps({"detect_ratio": 5.0}).encode("utf-8"),
+            data=_json.dumps({"detect_ratio": 0.25}).encode("utf-8"),
             headers={"Content-Type": "application/json"},
             method="PATCH",
         )
