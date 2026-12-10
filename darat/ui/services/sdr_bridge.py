@@ -426,7 +426,7 @@ class SdrBridge(QObject):
 
         if ev_type == "CONNECTED":
             self._connected = True
-            self._port_name = event_data.get("port", "USRP B210 (1.4 GHz)")
+            self._port_name = event_data.get("port", "USRP B210")
             self.connection_changed.emit(True, self._port_name)
             self.message_received.emit(f"[SDR] Connected: {self._port_name}")
 
