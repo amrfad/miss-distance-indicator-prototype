@@ -252,7 +252,7 @@ def create_app(config_manager: ConfigManager, audio_system=None) -> FastAPI:
         def _delayed_exit():
             import time
             import os
-            time.sleep(1)
+            time.sleep(4)
             print("[CONFIG API] Exiting process now via os._exit(5)...")
             sys.stdout.flush()
             os._exit(5)

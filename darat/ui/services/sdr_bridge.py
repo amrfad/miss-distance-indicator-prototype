@@ -256,8 +256,12 @@ class SdrBridge(QObject):
             return True
 
         elif cmd == "RESTART":
-            self.message_received.emit("[SDR] RESTART is not supported over RF")
-            return False
+            self.message_received.emit("[SDR] Transmitting RESTART command to Air Unit...")
+            if not self._send_ipc_message({"action": "RESTART"}):
+                return False
+            self._stop_pending = False
+            self.command_sent.emit("RESTART")
+            return True
 
         else:
             self.message_received.emit(f"[SDR WARN] Unknown command: {command}")
@@ -464,7 +468,21 @@ class SdrBridge(QObject):
             des = event_data.get("desired_state", "")
             obs = event_data.get("observed_state", "")
             sess = event_data.get("session_id", "")
-            self.message_received.emit(f"[SDR STATUS] Desired: {des} | Observed: {obs} | Session: {sess}")
+            age = event_data.get("age_seconds")
+            stale = event_data.get("link_stale", False)
+            ack = event_data.get("acknowledged")
+            age_str = f"{age:.1f}s" if isinstance(age, (int, float)) else "never"
+            if ack == "RESTART":
+                self.message_received.emit(f"OK:Air Unit soft-restarted (State: {obs} | Session: {sess})")
+            elif stale:
+                self.message_received.emit(
+                    f"[SDR WARN] Air link STALE (last RX: {age_str}) | Desired: {des} | Last Observed: {obs} | Session: {sess}"
+                )
+            else:
+                tag = "LIVE ACK" if ack == "STATUS" else f"Age: {age_str}"
+                self.message_received.emit(
+                    f"OK:[SDR STATUS] Desired: {des} | Observed: {obs} | Session: {sess} | {tag}"
+                )
 
         elif ev_type == "START_SENT":
             sess = event_data.get("session_id", "")
@@ -472,6 +490,9 @@ class SdrBridge(QObject):
 
         elif ev_type == "STOP_SENT":
             self.message_received.emit("[SDR] STOP command sent over RF")
+
+        elif ev_type == "RESTART_SENT":
+            self.message_received.emit("[SDR] RESTART command sent over RF")
 
         elif ev_type == "ERROR":
             err_msg = event_data.get("message", "Unknown error")

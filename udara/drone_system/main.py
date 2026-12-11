@@ -351,7 +351,12 @@ def run_sdr_mode(audio_system, config_manager=None):
         print("[SDR COMMAND] Received STOP from Ground Station -> stopping and processing audio")
         audio_system.stop_and_process()
 
-    link = AirSdrLink(on_start=on_start, on_stop=on_stop)
+    def on_restart():
+        print("[SDR COMMAND] Received RESTART from Ground Station -> resetting to IDLE")
+        if audio_system.recorder.is_recording():
+            audio_system.recorder.stop_recording()
+
+    link = AirSdrLink(on_start=on_start, on_stop=on_stop, on_restart=on_restart)
     if not link.connect():
         print("[FATAL] Tidak dapat terhubung ke SDR Air daemon.")
         print("Periksa konfigurasi sdr_python_path (radioconda) dan pastikan")
@@ -361,6 +366,12 @@ def run_sdr_mode(audio_system, config_manager=None):
     try:
         while True:
             time.sleep(1)
+            if getattr(audio_system, "restart_requested", False):
+                print("\n[SDR] Restart requested via API -> shutting down Air daemon cleanly...")
+                if audio_system.recorder.is_recording():
+                    audio_system.recorder.stop_recording()
+                link.shutdown()
+                return EXIT_CODE_RESTART
             link.request_status()
     except KeyboardInterrupt:
         print("\n[SDR] Shutting down Air Unit...")

@@ -346,12 +346,12 @@ class MainDashboard(QMainWindow):
     @Slot()
     def _do_restart_drone(self):
         if self._serial_bridge.is_connected():
-            self._log.log("Sending restart command to drone via Serial...", "WARNING")
+            self._log.log("Sending restart command to drone...", "WARNING")
             from ..core.config import CMD_RESTART
-            self._serial_bridge.send_command(CMD_RESTART)
-        else:
-            self._log.log("Serial not connected. Sending restart command to drone via REST...", "WARNING")
-            self._rest_client.restart_drone()
+            if self._serial_bridge.send_command(CMD_RESTART):
+                return
+        self._log.log("Falling back to REST API for drone restart...", "WARNING")
+        self._rest_client.restart_drone()
 
     @Slot(bool, str)
     def _on_connection_changed(self, connected: bool, port: str):

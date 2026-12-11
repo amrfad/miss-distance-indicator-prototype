@@ -35,9 +35,11 @@ class AirSdrLink:
 
     def __init__(self, on_start: Callable[[], None] | None = None,
                  on_stop: Callable[[], None] | None = None,
+                 on_restart: Callable[[], None] | None = None,
                  log: Callable[[str], None] | None = None):
         self._on_start = on_start
         self._on_stop = on_stop
+        self._on_restart = on_restart
         self._log = log or (lambda message: print(f"[SDR] {message}"))
 
         cfg = get_global_config_manager().get_config()
@@ -263,6 +265,15 @@ class AirSdrLink:
                 daemon=True,
                 name="AirSdrLink-Finalize",
             ).start()
+
+        elif kind == "RESTART_REC":
+            self._log("ground RESTART received — resetting recording state")
+            if self._on_restart is not None:
+                threading.Thread(
+                    target=self._on_restart,
+                    daemon=True,
+                    name="AirSdrLink-Restart",
+                ).start()
 
         elif kind == "STATE_CHANGED":
             self._log(f"air state: {event.get('state')}")
