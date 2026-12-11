@@ -400,18 +400,26 @@ class HybridTransport:
 
     # ── Guardrails: Service State & Config Backup ─────────────────────
 
-    def is_service_active(self) -> bool:
-        svc = shlex.quote(self.config.systemd_service)
+    def is_service_active(self, service_name: Optional[str] = None) -> bool:
+        target = service_name or self.config.systemd_service
+        svc = shlex.quote(target)
         res = self.run_ssh(f"systemctl is-active {svc} 2>/dev/null || true", timeout=6.0)
         return res.stdout.strip() == "active"
 
-    def set_service_running(self, should_run: bool, log_cb: LogCallback = None) -> None:
-        svc = shlex.quote(self.config.systemd_service)
+    def set_service_running(
+        self,
+        should_run: bool,
+        log_cb: LogCallback = None,
+        service_name: Optional[str] = None,
+        wait_rest: bool = True,
+    ) -> None:
+        target = service_name or self.config.systemd_service
+        svc = shlex.quote(target)
         action = "start" if should_run else "stop"
         if log_cb:
-            log_cb(f"[Guard] Mengatur {self.config.systemd_service} -> {action}...")
+            log_cb(f"[Guard] Mengatur {target} -> {action}...")
         self.run_sudo(f"systemctl {action} {svc}", timeout=20.0, log_cb=log_cb)
-        if should_run:
+        if should_run and wait_rest:
             # Tunggu hingga REST API siap merespons (maks 12 detik)
             deadline = time.monotonic() + 12.0
             while time.monotonic() < deadline:
@@ -424,9 +432,15 @@ class HybridTransport:
             time.sleep(0.6)
 
     @contextmanager
-    def ensure_service_mode(self, mode: str, log_cb: LogCallback = None):
+    def ensure_service_mode(
+        self,
+        mode: str,
+        log_cb: LogCallback = None,
+        service_name: Optional[str] = None,
+        wait_rest: bool = True,
+    ):
         """
-        Context manager untuk memastikan mdi_drone.service berada pada mode yang dibutuhkan:
+        Context manager untuk memastikan systemd unit berada pada mode yang dibutuhkan:
           - "stopped" : matikan sementara jika sedang aktif, lalu pulihkan setelah blok selesai.
           - "running" : nyalakan jika sedang mati, lalu pulihkan ke kondisi awal bila tadinya mati.
           - "any"     : tidak mengubah state service.
@@ -435,14 +449,14 @@ class HybridTransport:
             yield
             return
 
-        was_active = self.is_service_active()
+        was_active = self.is_service_active(service_name=service_name)
         changed = False
         try:
             if mode == "stopped" and was_active:
-                self.set_service_running(False, log_cb=log_cb)
+                self.set_service_running(False, log_cb=log_cb, service_name=service_name, wait_rest=wait_rest)
                 changed = True
             elif mode == "running" and not was_active:
-                self.set_service_running(True, log_cb=log_cb)
+                self.set_service_running(True, log_cb=log_cb, service_name=service_name, wait_rest=wait_rest)
                 changed = True
             yield
         finally:
@@ -452,7 +466,7 @@ class HybridTransport:
                     was_aborted = self.abort_event.is_set()
                     self.abort_event.clear()
                     try:
-                        self.set_service_running(was_active, log_cb=log_cb)
+                        self.set_service_running(was_active, log_cb=log_cb, service_name=service_name, wait_rest=wait_rest)
                     finally:
                         if was_aborted:
                             self.abort_event.set()

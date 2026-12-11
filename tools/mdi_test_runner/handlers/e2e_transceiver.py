@@ -232,18 +232,21 @@ def _capture_e2e_tdoa_via_sdr(ctx: HandlerContext, duration_sec: int) -> tuple[l
 
 
 def _ensure_air_operation_mode(ctx: HandlerContext, target_mode: str) -> None:
-    """Pastikan mdi_drone.service aktif dengan operation_mode yang diminta (restart jika berubah)."""
+    """Pastikan service utama & SDR (bila mode SDR) aktif dengan operation_mode yang diminta."""
     code, body = ctx.transport.rest_request("GET", "/system/status", timeout=5.0)
     cur_mode = ((body.get("data") or {}).get("operation_mode") if isinstance(body, dict) else None)
-    if code == 200 and str(cur_mode).upper() == target_mode.upper():
-        return
+    if not (code == 200 and str(cur_mode).upper() == target_mode.upper()):
+        ctx.log(f"[E2E] Mengubah operation_mode {cur_mode} -> {target_mode} & restart {ctx.transport.config.systemd_service}...")
+        p_code, p_body = ctx.transport.rest_request("PATCH", "/config", json_body={"operation_mode": target_mode}, timeout=5.0)
+        if p_code != 200:
+            raise RuntimeError(f"Gagal PATCH operation_mode={target_mode}: HTTP {p_code} {p_body}")
+        ctx.transport.set_service_running(False, log_cb=ctx.log)
+        ctx.transport.set_service_running(True, log_cb=ctx.log)
 
-    ctx.log(f"[E2E] Mengubah operation_mode {cur_mode} -> {target_mode} & restart {ctx.transport.config.systemd_service}...")
-    p_code, p_body = ctx.transport.rest_request("PATCH", "/config", json_body={"operation_mode": target_mode}, timeout=5.0)
-    if p_code != 200:
-        raise RuntimeError(f"Gagal PATCH operation_mode={target_mode}: HTTP {p_code} {p_body}")
-    ctx.transport.set_service_running(False, log_cb=ctx.log)
-    ctx.transport.set_service_running(True, log_cb=ctx.log)
+    sdr_svc = (ctx.transport.config.sdr_systemd_service or "").strip()
+    if target_mode.upper() == "SDR" and sdr_svc:
+        if not ctx.transport.is_service_active(service_name=sdr_svc):
+            ctx.transport.set_service_running(True, log_cb=ctx.log, service_name=sdr_svc, wait_rest=False)
 
 
 def _wait_rest_recording(ctx: HandlerContext, expected: bool, timeout: float = 10.0) -> bool:
@@ -274,11 +277,20 @@ class TcE2e01Handler(BaseTestHandler):
             return HandlerOutcome(suggested_status="BLOCKED", actual_summary=msg)
 
         if link_type == "SDR":
-            air_res = ctx.transport.run_ssh(
-                "uhd_find_devices 2>&1 || hackrf_info 2>&1 || true",
-                timeout=10.0,
-                log_cb=ctx.log,
-            )
+            sdr_svc = (ctx.transport.config.sdr_systemd_service or "").strip()
+            if sdr_svc:
+                with ctx.transport.ensure_service_mode("stopped", log_cb=ctx.log, service_name=sdr_svc, wait_rest=False):
+                    air_res = ctx.transport.run_ssh(
+                        "uhd_find_devices 2>&1 || hackrf_info 2>&1 || true",
+                        timeout=10.0,
+                        log_cb=ctx.log,
+                    )
+            else:
+                air_res = ctx.transport.run_ssh(
+                    "uhd_find_devices 2>&1 || hackrf_info 2>&1 || true",
+                    timeout=10.0,
+                    log_cb=ctx.log,
+                )
             air_ok, air_disp = parse_uhd_devices_output(air_res.combined)
             gnd_ok, gnd_disp = _probe_ground_sdr(ctx.log)
         else:
@@ -469,17 +481,76 @@ class TcE2e04Handler(BaseTestHandler):
 
 @register_handler("TC-E2E-05")
 class TcE2e05Handler(BaseTestHandler):
-    ui_mode = "manual_generic"
-    service_mode = "any"
+    ui_mode = "auto"
+    service_mode = "running"
+    needs_config_backup = True
 
     def run(self, ctx: HandlerContext) -> HandlerOutcome:
+        link_type = ctx.transport.config.link_type.upper()
+        target_mode = "SDR" if link_type == "SDR" else "ONLINE"
+        svc = ctx.transport.config.systemd_service
+        ctx.progress(f"Mengaktifkan mode {target_mode} & menguji command RESTART via {link_type}...")
+        _ensure_air_operation_mode(ctx, target_mode)
+
+        pid_before = ctx.transport.run_ssh(
+            f"systemctl show -p MainPID --value {svc} 2>/dev/null || echo 0",
+            timeout=6.0,
+        ).stdout.strip()
+
+        tx_ok = False
+        tx_note = ""
+        if link_type == "SDR":
+            from PySide6.QtCore import Qt
+            from darat.ui.services.sdr_bridge import SdrBridge
+
+            bridge = SdrBridge()
+            bridge.message_received.connect(lambda m: ctx.log(f"[SDR] {m}"), Qt.ConnectionType.DirectConnection)
+            ok_conn, _ = bridge.connect_auto()
+            if not ok_conn:
+                return HandlerOutcome(
+                    suggested_status="FAIL",
+                    actual_summary="Gagal terhubung ke SDR Ground daemon (SdrBridge).",
+                    metrics=[CheckMetric("Koneksi SdrBridge", "Gagal", passed=False)],
+                )
+            try:
+                tx_ok = bridge.send_command("RESTART")
+                tx_note = "Sent RESTART via SdrBridge" if tx_ok else "RESTART belum didukung over RF SDR"
+            finally:
+                bridge.disconnect()
+        else:
+            sm, port_lbl = _open_siyi_ground(ctx.transport.config, ctx.log)
+            try:
+                tx_ok, resp = _send_siyi_and_wait(sm, "RESTART", ("OK:", "RESTART"), timeout=6.0)
+                tx_note = resp or f"SIYI {port_lbl} timeout"
+            finally:
+                sm.disconnect()
+
+        restarted_ok = False
+        idle_after = False
+        pid_after = pid_before
+        if tx_ok:
+            deadline = time.monotonic() + 25.0
+            while time.monotonic() < deadline:
+                ctx.transport.check_abort()
+                pid_now = ctx.transport.run_ssh(
+                    f"systemctl show -p MainPID --value {svc} 2>/dev/null || echo 0",
+                    timeout=5.0,
+                ).stdout.strip()
+                if pid_now not in ("", "0", pid_before):
+                    pid_after = pid_now
+                    restarted_ok = True
+                    break
+                time.sleep(1.0)
+            idle_after = _wait_rest_recording(ctx, False, timeout=12.0)
+
+        passed = tx_ok and restarted_ok and idle_after
+        summary = f"Link={link_type} | TX_RESTART={tx_ok} ({tx_note}) | PID {pid_before}->{pid_after} | IDLE={idle_after}"
         return HandlerOutcome(
-            suggested_status="NOT RUN",
-            actual_summary="",
-            raw_log=(
-                "Manual E2E Resilience Test:\n"
-                "1. Jalankan perekaman ONLINE.\n"
-                "2. Cabut/matikan transceiver sisi Darat sementara 5 detik.\n"
-                "3. Sambungkan kembali dan pastikan Udara tetap responsif terhadap perintah STATUS/STOP_REC."
-            ),
+            suggested_status="PASS" if passed else "FAIL",
+            actual_summary=summary,
+            metrics=[
+                CheckMetric(f"Kirim RESTART via {link_type}", tx_note, passed=tx_ok),
+                CheckMetric("Service Restart (PID Baru)", f"{pid_before} -> {pid_after}", passed=restarted_ok),
+                CheckMetric("REST /system/status IDLE", "OK" if idle_after else "Belum/Gagal", passed=idle_after),
+            ],
         )

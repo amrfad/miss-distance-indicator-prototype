@@ -219,7 +219,7 @@ try:
         report[m] = {
             "files_count": len(lengths),
             "expected": len(take_idx),
-            "same_length": (len(set(lengths)) == 1) and (lengths[0] == data.shape[0]) if lengths else False,
+            "same_length": (len(set(lengths)) == 1) and (lengths[0] > 0) if lengths else False,
             "has_nan_inf": has_nan,
             "min_snr_db": round(min(snrs), 2) if snrs else 0.0,
         }

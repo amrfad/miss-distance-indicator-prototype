@@ -428,16 +428,24 @@ class TcStr04Handler(BaseTestHandler):
         no_fatal = ("traceback" not in j_low) and ("failed with result" not in j_low)
 
         passed = svc_active and no_restart_loop and no_fatal and rest_ok and (rest_state == "IDLE")
-        summary = (
-            f"Boot+SSH={boot_sec:.1f}s, {svc}={'active' if svc_active else 'inactive'} (NRestarts={n_restarts}), "
-            f"journal_clean={no_fatal}, REST={'200 ' + rest_state if rest_ok else 'FAIL'}"
-        )
+        sdr_svc = (ctx.transport.config.sdr_systemd_service or "").strip()
+        sdr_note = ""
         metrics = [
             CheckMetric("Waktu Reboot -> SSH Online", f"{boot_sec:.1f} s", passed=back_online),
             CheckMetric(f"Status {svc}", f"{'active' if svc_active else 'inactive'} (NRestarts={n_restarts})", passed=svc_active and no_restart_loop),
             CheckMetric("Log journalctl Bersih", "Bersih" if no_fatal else "Ada error/traceback", passed=no_fatal),
             CheckMetric("REST Port 5000 Ready", f"200 ({rest_state})" if rest_ok else "Tidak merespons", passed=rest_ok and rest_state == "IDLE"),
         ]
+        if sdr_svc:
+            sdr_active = ctx.transport.is_service_active(service_name=sdr_svc)
+            sdr_note = f", {sdr_svc}={'active' if sdr_active else 'inactive'}"
+            metrics.append(CheckMetric(f"Status {sdr_svc}", "active" if sdr_active else "inactive", passed=sdr_active))
+            passed = passed and sdr_active
+
+        summary = (
+            f"Boot+SSH={boot_sec:.1f}s, {svc}={'active' if svc_active else 'inactive'} (NRestarts={n_restarts})"
+            f"{sdr_note}, journal_clean={no_fatal}, REST={'200 ' + rest_state if rest_ok else 'FAIL'}"
+        )
         return HandlerOutcome(
             suggested_status="PASS" if passed else "FAIL",
             actual_summary=summary,

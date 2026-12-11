@@ -37,6 +37,7 @@ class ConnectionSettingsDialog(QDialog):
             remote_dir=config.remote_dir,
             rest_port=config.rest_port,
             systemd_service=config.systemd_service,
+            sdr_systemd_service=config.sdr_systemd_service,
             d_max_meters=config.d_max_meters,
             link_type=config.link_type,
             ground_serial_port=config.ground_serial_port,
@@ -85,6 +86,8 @@ class ConnectionSettingsDialog(QDialog):
         ports_row.addStretch()
 
         self._txt_svc = QLineEdit(self._config.systemd_service)
+        self._txt_sdr_svc = QLineEdit(self._config.sdr_systemd_service)
+        self._txt_sdr_svc.setPlaceholderText("Opsional, mis. sdr_non_gpl.service")
 
         self._cmb_link = QComboBox()
         self._cmb_link.addItems(["SIYI", "SDR"])
@@ -105,6 +108,7 @@ class ConnectionSettingsDialog(QDialog):
         form.addRow("Remote Dir:", self._txt_rdir)
         form.addRow("Port:", ports_row)
         form.addRow("Systemd Unit:", self._txt_svc)
+        form.addRow("SDR Systemd Unit:", self._txt_sdr_svc)
         form.addRow("Link E2E (H3):", self._cmb_link)
         form.addRow("COM Port Darat:", self._txt_gport)
         form.addRow("Baudrate SIYI:", self._spn_baud)
@@ -135,7 +139,8 @@ class ConnectionSettingsDialog(QDialog):
         self._config.remote_dir = self._txt_rdir.text().strip() or "/home/pi/Documents/mdi-drone/udara"
         self._config.ssh_port = int(self._spn_ssh_port.value())
         self._config.rest_port = int(self._spn_rest_port.value())
-        self._config.systemd_service = self._txt_svc.text().strip() or "mdi_drone.service"
+        self._config.systemd_service = self._txt_svc.text().strip() or "mdi_drone_non_gpl.service"
+        self._config.sdr_systemd_service = self._txt_sdr_svc.text().strip()
         self._config.link_type = self._cmb_link.currentText().strip() or "SIYI"
         self._config.ground_serial_port = self._txt_gport.text().strip()
         self._config.ground_baudrate = int(self._spn_baud.value())

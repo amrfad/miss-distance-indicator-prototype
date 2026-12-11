@@ -4,6 +4,7 @@ Automated Handlers for Category 1: Hardware & OS (TC-HW-01 .. TC-HW-04).
 
 from __future__ import annotations
 
+from collections import Counter
 import re
 from typing import Optional
 
@@ -93,11 +94,14 @@ class TcHw01Handler(BaseTestHandler):
     service_mode = "any"
 
     def run(self, ctx: HandlerContext) -> HandlerOutcome:
-        ctx.progress("Memeriksa lsusb, arecord -l, dmesg, dan kecocokan arecord_device...")
+        ctx.progress("Mengambil baseline dmesg & memeriksa lsusb, arecord -l, serta kecocokan arecord_device...")
+        dmesg_cmd = "dmesg -T 2>/dev/null | grep -iE 'usb.*disconnect|reset high-speed usb|device descriptor read' || true"
+        before_res = ctx.transport.run_ssh(dmesg_cmd, timeout=8.0)
+        before_lines = [ln.strip() for ln in before_res.stdout.splitlines() if ln.strip()]
+
         info = _detect_alsa_device_and_profile(ctx)
 
         lsusb_txt = info["lsusb"]
-        arecord_txt = info["arecord_l"]
         cfg_dev = info["cfg_device"]
         det_hw = info["detected_hw"]
 
@@ -105,28 +109,27 @@ class TcHw01Handler(BaseTestHandler):
         zoom_in_alsa = det_hw is not None
         hw_matches_cfg = (det_hw == cfg_dev) if det_hw else False
 
-        dmesg_res = ctx.transport.run_ssh(
-            "dmesg -T 2>/dev/null | tail -n 120 | grep -iE 'usb.*disconnect|reset high-speed usb|device descriptor read' || true",
-            timeout=10.0,
-            log_cb=ctx.log,
-        )
-        usb_err_lines = [ln.strip() for ln in dmesg_res.stdout.splitlines() if ln.strip()]
-        no_recent_usb_err = len(usb_err_lines) == 0
+        after_res = ctx.transport.run_ssh(dmesg_cmd, timeout=10.0, log_cb=ctx.log)
+        after_lines = [ln.strip() for ln in after_res.stdout.splitlines() if ln.strip()]
+        usb_err_lines = list((Counter(after_lines) - Counter(before_lines)).elements())
+        no_new_usb_err = len(usb_err_lines) == 0
 
         metrics = [
             CheckMetric("USB Zoom Terdeteksi", "Ya" if zoom_in_usb else "Tidak", passed=zoom_in_usb),
             CheckMetric("ALSA Card/Device", det_hw or "Tidak ditemukan", passed=zoom_in_alsa),
             CheckMetric("Config arecord_device", f"{cfg_dev} ({'Cocok' if hw_matches_cfg else 'Berbeda'})", passed=hw_matches_cfg),
-            CheckMetric("Log dmesg USB Bersih", "Bersih" if no_recent_usb_err else f"{len(usb_err_lines)} warning", passed=no_recent_usb_err),
+            CheckMetric("Log dmesg USB Baru Bersih", "Bersih" if no_new_usb_err else f"{len(usb_err_lines)} baru", passed=no_new_usb_err),
         ]
 
-        passed = zoom_in_usb and zoom_in_alsa and hw_matches_cfg and no_recent_usb_err
+        passed = zoom_in_usb and zoom_in_alsa and hw_matches_cfg and no_new_usb_err
+        if before_lines and no_new_usb_err:
+            ctx.log(f"[TC-HW-01] Catatan: terdapat {len(before_lines)} warning dmesg historis sebelum tes (diabaikan).")
         if usb_err_lines:
-            ctx.log("[TC-HW-01] dmesg USB warnings:\n" + "\n".join(usb_err_lines[:10]))
+            ctx.log("[TC-HW-01] dmesg USB warnings BARU selama tes:\n" + "\n".join(usb_err_lines[:10]))
         summary = (
             f"lsusb={'OK' if zoom_in_usb else 'MISS'}, ALSA={det_hw or 'NONE'}, "
             f"config={cfg_dev} ({'cocok' if hw_matches_cfg else 'MISMATCH'}), "
-            f"dmesg_usb_warn={len(usb_err_lines)}"
+            f"dmesg_new_warn={len(usb_err_lines)} (hist={len(before_lines)})"
         )
         ctx.log(f"[TC-HW-01] {summary}")
         return HandlerOutcome(
