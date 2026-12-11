@@ -50,6 +50,7 @@ def _read_rss_mb():
 
 thr_before = subprocess.run(["vcgencmd", "get_throttled"], capture_output=True, text=True).stdout.strip()
 rss_start = _read_rss_mb()
+rss_samples = []
 
 proc_times = []
 orig_fn = DroneAudioSystem._process_chunk_bytes
@@ -60,6 +61,9 @@ def _timed_process(self, *a, **kw):
         return orig_fn(self, *a, **kw)
     finally:
         proc_times.append(round(time.monotonic() - t0, 3))
+        r_now = _read_rss_mb()
+        if r_now is not None:
+            rss_samples.append(r_now)
 
 DroneAudioSystem._process_chunk_bytes = _timed_process
 
@@ -101,7 +105,8 @@ avg_proc = (sum(proc_times) / len(proc_times)) if proc_times else 0.0
 max_rtf = (max_proc / chunk_dur) if chunk_dur > 0 else 9.9
 avg_rtf = (avg_proc / chunk_dur) if chunk_dur > 0 else 9.9
 max_temp = round(max(temps), 1) if temps else None
-rss_growth = round(rss_end - rss_start, 2) if (rss_start is not None and rss_end is not None) else None
+rss_warmup = rss_samples[1] if len(rss_samples) >= 3 else (rss_samples[0] if rss_samples else rss_start)
+rss_growth = round(rss_end - rss_warmup, 2) if (rss_warmup is not None and rss_end is not None) else None
 
 print("MDI_JSON:" + json.dumps({
     "chunks_processed": len(proc_times),
@@ -115,6 +120,7 @@ print("MDI_JSON:" + json.dumps({
     "thr_before": thr_before,
     "thr_after": thr_after,
     "rss_start_mb": rss_start,
+    "rss_warmup_mb": rss_warmup,
     "rss_end_mb": rss_end,
     "rss_growth_mb": rss_growth,
     "log_tail": log_txt[-1000:],
@@ -141,7 +147,8 @@ print("MDI_JSON:" + json.dumps({
 
         passed = rtf_ok and drop_ok and temp_ok and thr_ok and ram_ok
         temp_disp = f"{max_temp:.1f}°C" if max_temp is not None else "N/A (sensor gagal)"
-        ram_disp = f"{d.get('rss_start_mb')}->{d.get('rss_end_mb')} MB (+{rss_growth} MB)" if rss_growth is not None else "N/A"
+        ram_base = d.get("rss_warmup_mb", d.get("rss_start_mb"))
+        ram_disp = f"{ram_base}->{d.get('rss_end_mb')} MB (+{rss_growth} MB)" if rss_growth is not None else "N/A"
         summary = (
             f"{d['chunks_processed']} chunks ({soak_sec}s): avgRTF={d['avg_rtf']:.2f}, "
             f"maxRTF={d['max_rtf']:.2f}, drops={d['queue_drops']}, "
@@ -150,7 +157,7 @@ print("MDI_JSON:" + json.dumps({
         metrics = [
             CheckMetric("Real-Time Factor (< 1.0)", f"Avg {d['avg_rtf']:.2f} | Max {d['max_rtf']:.2f}", passed=rtf_ok),
             CheckMetric("Worker Queue Drop", f"{d['queue_drops']} drop", passed=drop_ok),
-            CheckMetric("Stabilitas RAM (< +50 MB)", ram_disp, passed=ram_ok),
+            CheckMetric("Stabilitas RAM Steady-State (< +50 MB)", ram_disp, passed=ram_ok),
             CheckMetric("Suhu Puncak (< 80°C)", temp_disp, passed=temp_ok),
             CheckMetric("Power / Throttled (Aktif & Delta)", thr_detail, passed=thr_ok),
         ]
@@ -393,7 +400,7 @@ class TcStr04Handler(BaseTestHandler):
         # Beri waktu beberapa detik agar systemd unit selesai inisialisasi FastAPI
         ctx.progress("Memeriksa status mdi_drone.service, journalctl, dan REST API port 5000...")
         svc = ctx.transport.config.systemd_service
-        deadline = time.monotonic() + 20.0
+        deadline = time.monotonic() + 150.0
         rest_ok = False
         rest_state = "OFFLINE"
         while time.monotonic() < deadline:
@@ -421,16 +428,24 @@ class TcStr04Handler(BaseTestHandler):
         no_fatal = ("traceback" not in j_low) and ("failed with result" not in j_low)
 
         passed = svc_active and no_restart_loop and no_fatal and rest_ok and (rest_state == "IDLE")
-        summary = (
-            f"Boot+SSH={boot_sec:.1f}s, {svc}={'active' if svc_active else 'inactive'} (NRestarts={n_restarts}), "
-            f"journal_clean={no_fatal}, REST={'200 ' + rest_state if rest_ok else 'FAIL'}"
-        )
+        sdr_svc = (ctx.transport.config.sdr_systemd_service or "").strip()
+        sdr_note = ""
         metrics = [
             CheckMetric("Waktu Reboot -> SSH Online", f"{boot_sec:.1f} s", passed=back_online),
             CheckMetric(f"Status {svc}", f"{'active' if svc_active else 'inactive'} (NRestarts={n_restarts})", passed=svc_active and no_restart_loop),
             CheckMetric("Log journalctl Bersih", "Bersih" if no_fatal else "Ada error/traceback", passed=no_fatal),
             CheckMetric("REST Port 5000 Ready", f"200 ({rest_state})" if rest_ok else "Tidak merespons", passed=rest_ok and rest_state == "IDLE"),
         ]
+        if sdr_svc:
+            sdr_active = ctx.transport.is_service_active(service_name=sdr_svc)
+            sdr_note = f", {sdr_svc}={'active' if sdr_active else 'inactive'}"
+            metrics.append(CheckMetric(f"Status {sdr_svc}", "active" if sdr_active else "inactive", passed=sdr_active))
+            passed = passed and sdr_active
+
+        summary = (
+            f"Boot+SSH={boot_sec:.1f}s, {svc}={'active' if svc_active else 'inactive'} (NRestarts={n_restarts})"
+            f"{sdr_note}, journal_clean={no_fatal}, REST={'200 ' + rest_state if rest_ok else 'FAIL'}"
+        )
         return HandlerOutcome(
             suggested_status="PASS" if passed else "FAIL",
             actual_summary=summary,

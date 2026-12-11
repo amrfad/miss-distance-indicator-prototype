@@ -63,7 +63,7 @@ Karena mikrofon sering dilepas saat tidak digunakan, setiap test case mencantumk
 | **6. Integrasi E2E & Transceiver** | `TC-E2E-02` | Remote Command Control via Transceiver (`STATUS`, `START_REC`, `STOP_REC`) | `[H3]` | Otomatis | Critical |
 | **6. Integrasi E2E & Transceiver** | `TC-E2E-03` | Transmisi Paket TDOA Udara → Darat & Integritas Data | `[H3]` | Semi-Manual | Critical |
 | **6. Integrasi E2E & Transceiver** | `TC-E2E-04` | Full Pipeline Akustik hingga Lokalisasi 3D/2D di Darat | `[H3]` | Semi-Manual | Critical |
-| **6. Integrasi E2E & Transceiver** | `TC-E2E-05` | Ketahanan Link & Recovery saat Transceiver Terputus Sementara | `[H3]` | Manual | High |
+| **6. Integrasi E2E & Transceiver** | `TC-E2E-05` | Command `RESTART` Drone via Transceiver & Service Recovery | `[H3]` | Otomatis | Medium |
 
 ---
 

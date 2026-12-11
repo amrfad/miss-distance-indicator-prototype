@@ -165,7 +165,8 @@ class ConnectionConfig:
     password: str = field(default_factory=lambda: os.environ.get("MDI_TEST_SSH_PASS", ""))
     remote_dir: str = "/home/pi/Documents/mdi-drone/udara"
     rest_port: int = 5000
-    systemd_service: str = "mdi_drone.service"
+    systemd_service: str = "mdi_drone_non_gpl.service"
+    sdr_systemd_service: str = "sdr_non_gpl.service"
     d_max_meters: float = 1.50
     link_type: str = "SIYI"          # "SIYI" | "SDR"
     ground_serial_port: str = ""     # kosong = auto-detect USB serial port
@@ -184,6 +185,7 @@ class ConnectionConfig:
             "remote_dir": self.remote_dir,
             "rest_port": self.rest_port,
             "systemd_service": self.systemd_service,
+            "sdr_systemd_service": self.sdr_systemd_service,
             "d_max_meters": self.d_max_meters,
             "link_type": self.link_type,
             "ground_serial_port": self.ground_serial_port,
@@ -200,6 +202,7 @@ class ConnectionConfig:
             "remote_dir",
             "rest_port",
             "systemd_service",
+            "sdr_systemd_service",
             "d_max_meters",
             "link_type",
             "ground_serial_port",

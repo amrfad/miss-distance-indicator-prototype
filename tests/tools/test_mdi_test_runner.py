@@ -24,6 +24,7 @@ from tools.mdi_test_runner.core.models import (
 from tools.mdi_test_runner.core.session_store import SessionStore
 from tools.mdi_test_runner.core.transport import build_remote_python_command
 from tools.mdi_test_runner.handlers import get_handler_for_spec
+from tools.mdi_test_runner.handlers.e2e_transceiver import parse_uhd_devices_output
 from tools.mdi_test_runner.handlers.generic_manual import GenericManualHandler
 from tools.mdi_test_runner.handlers.hw_os import evaluate_throttled_delta
 from tools.mdi_test_runner.handlers.mic_channel import compute_envelope_lag_ms
@@ -227,3 +228,28 @@ def test_when_envelope_lag_computed_then_recovers_delay_despite_phase_inversion(
     tgt[1048:1068] = -0.8
     lag_ms = compute_envelope_lag_ms(ref, tgt, sr)
     assert lag_ms == pytest.approx(1.0, abs=0.05)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "raw_output,expected_ok",
+    [
+        (
+            "[INFO] [UHD] Win32; Microsoft Visual C++\n"
+            "--------------------------------------------------\n"
+            "-- UHD Device 0\n"
+            "--------------------------------------------------\n"
+            "Device Address:\n"
+            "    serial: 3123456\n"
+            "    name: MyB210\n"
+            "    type: b200\n",
+            True,
+        ),
+        ("No UHD Devices Found", False),
+        ("", False),
+    ],
+)
+def test_when_uhd_devices_output_parsed_then_distinguishes_device_from_no_device(raw_output, expected_ok):
+    """IT-TOOL-10: parse_uhd_devices_output detects USRP serial/type and avoids false-pass on 'No UHD Devices Found'."""
+    ok, _ = parse_uhd_devices_output(raw_output)
+    assert ok is expected_ok
