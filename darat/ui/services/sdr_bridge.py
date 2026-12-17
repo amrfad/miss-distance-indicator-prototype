@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal, QThread
@@ -44,6 +45,7 @@ class SdrBridge(QObject):
     data_received      = Signal(bytes)      # Raw data bytes (if needed by file router)
     command_sent       = Signal(str)        # Command echo
     json_saved         = Signal(str)        # Absolute path to received JSON
+    _embedded_start_req = Signal(object, object, object)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -57,10 +59,14 @@ class SdrBridge(QObject):
         self._connect_thread: _SdrConnectWorker | None = None
         self._daemon_process: subprocess.Popen | None = None
         self._stop_pending = False
+        self._embedded_mode = False
+        self._embedded_radio = None
+        self._embedded_controller = None
 
         cfg = get_global_config_manager().get_config()
         self._ipc_host = cfg.get("sdr_ipc_host", "127.0.0.1")
         self._ipc_port = int(cfg.get("sdr_ipc_port", 5005))
+        self._embedded_start_req.connect(self._on_embedded_start_req)
 
     # ── Public API (100% compatible with SerialBridge) ──────────────────────────
 
@@ -86,11 +92,14 @@ class SdrBridge(QObject):
         return None
 
     def connect_auto(self) -> tuple[bool, str]:
-        """Synchronous connect to the SDR Ground daemon."""
+        """Synchronous connect to the SDR Ground daemon (or embedded non-GPL engine)."""
         if self._connected:
             return True, self._port_name
 
         cfg = get_global_config_manager().get_config()
+        if self._use_embedded_mode(cfg):
+            return self._connect_embedded(cfg)
+
         self._ipc_host = cfg.get("sdr_ipc_host", "127.0.0.1")
         self._ipc_port = int(cfg.get("sdr_ipc_port", 5005))
 
@@ -193,6 +202,26 @@ class SdrBridge(QObject):
 
     def disconnect(self):
         """Disconnect and stop SDR radio endpoint."""
+        if self._embedded_mode:
+            if self._embedded_controller is not None:
+                try:
+                    self._embedded_controller.shutdown()
+                except Exception:
+                    pass
+                self._embedded_controller = None
+            if self._embedded_radio is not None:
+                try:
+                    self._embedded_radio.close()
+                except Exception:
+                    pass
+                self._embedded_radio = None
+            self._embedded_mode = False
+            self._connected = False
+            self._stop_pending = False
+            self.connection_changed.emit(False, "")
+            self.message_received.emit("[SDR] Disconnected from SDR Radio Link.")
+            return
+
         if self._connected and self._socket:
             self._send_ipc_message({"action": "DISCONNECT"})
 
@@ -232,6 +261,9 @@ class SdrBridge(QObject):
         if not self._connected:
             self.message_received.emit("[ERROR] SDR not connected — cannot send command")
             return False
+
+        if self._embedded_mode and self._embedded_controller is not None:
+            return self._send_embedded_command(cmd)
 
         if cmd == "START_REC":
             self.message_received.emit("[SDR] Transmitting START command to Air Unit...")
@@ -344,11 +376,12 @@ class SdrBridge(QObject):
 
         # Configure environment so Radioconda GNU Radio DLLs load properly on Windows
         env = os.environ.copy()
-        radioconda_root = os.path.dirname(os.path.abspath(python_bin))
-        lib_bin = os.path.join(radioconda_root, "Library", "bin")
-        mingw_bin = os.path.join(radioconda_root, "Library", "mingw-w64", "bin")
-        scripts_dir = os.path.join(radioconda_root, "Scripts")
-        env["PATH"] = f"{radioconda_root};{lib_bin};{mingw_bin};{scripts_dir};" + env.get("PATH", "")
+        if sys.platform == "win32":
+            radioconda_root = os.path.dirname(os.path.abspath(python_bin))
+            lib_bin = os.path.join(radioconda_root, "Library", "bin")
+            mingw_bin = os.path.join(radioconda_root, "Library", "mingw-w64", "bin")
+            scripts_dir = os.path.join(radioconda_root, "Scripts")
+            env["PATH"] = f"{radioconda_root};{lib_bin};{mingw_bin};{scripts_dir};" + env.get("PATH", "")
 
         try:
             self._daemon_process = subprocess.Popen(
@@ -465,24 +498,7 @@ class SdrBridge(QObject):
             self.message_received.emit(f"[SDR] {msg}")
 
         elif ev_type == "STATUS":
-            des = event_data.get("desired_state", "")
-            obs = event_data.get("observed_state", "")
-            sess = event_data.get("session_id", "")
-            age = event_data.get("age_seconds")
-            stale = event_data.get("link_stale", False)
-            ack = event_data.get("acknowledged")
-            age_str = f"{age:.1f}s" if isinstance(age, (int, float)) else "never"
-            if ack == "RESTART":
-                self.message_received.emit(f"OK:Air Unit soft-restarted (State: {obs} | Session: {sess})")
-            elif stale:
-                self.message_received.emit(
-                    f"[SDR WARN] Air link STALE (last RX: {age_str}) | Desired: {des} | Last Observed: {obs} | Session: {sess}"
-                )
-            else:
-                tag = "LIVE ACK" if ack == "STATUS" else f"Age: {age_str}"
-                self.message_received.emit(
-                    f"OK:[SDR STATUS] Desired: {des} | Observed: {obs} | Session: {sess} | {tag}"
-                )
+            self._emit_status_event(event_data)
 
         elif ev_type == "START_SENT":
             sess = event_data.get("session_id", "")
@@ -497,3 +513,223 @@ class SdrBridge(QObject):
         elif ev_type == "ERROR":
             err_msg = event_data.get("message", "Unknown error")
             self.message_received.emit(f"[SDR ERROR] {err_msg}")
+
+    # ── Embedded Non-GPL Mode (2-process: MDI_Ground + uhd_fdd_shim) ───────────
+
+    @staticmethod
+    def _use_embedded_mode(cfg: dict) -> bool:
+        return bool(
+            getattr(sys, "frozen", False)
+            or cfg.get("sdr_embedded", False)
+            or os.environ.get("MDI_SDR_EMBEDDED", "").lower() in ("1", "true", "yes")
+        )
+
+    @staticmethod
+    def _resolve_runtime_base() -> Path:
+        if getattr(sys, "frozen", False):
+            return Path(sys.executable).resolve().parent
+        return Path(__file__).resolve().parents[3]
+
+    def _ensure_non_gpl_importable(self, cfg: dict) -> Path | None:
+        if getattr(sys, "frozen", False):
+            return Path(sys.executable).resolve().parent
+        custom = str(cfg.get("sdr_non_gpl_path", "")).strip()
+        candidates = [Path(custom)] if custom else []
+        repo_root = Path(__file__).resolve().parents[3]
+        candidates.append(repo_root.parent.parent / "sdr" / "sdr-mdi-non-gpl")
+        for cand in candidates:
+            if (cand / "ground_unit" / "controller.py").is_file():
+                resolved = str(cand.resolve())
+                if resolved not in sys.path:
+                    sys.path.insert(0, resolved)
+                return cand.resolve()
+        return None
+
+    def _on_shim_stderr(self, line: str) -> None:
+        if any(k in line for k in ("FDD READY", "[WARN]", "[ERROR]", "Traceback", "RuntimeError")):
+            self.message_received.emit(f"[SDR SHIM] {line}")
+
+    def _connect_embedded(self, cfg: dict) -> tuple[bool, str]:
+        non_gpl_dir = self._ensure_non_gpl_importable(cfg)
+        if non_gpl_dir is None:
+            self.message_received.emit("[SDR ERROR] sdr-mdi-non-gpl modules not found")
+            return False, ""
+
+        try:
+            from radio.config import RadioConfig
+            from radio.full_duplex import InMemoryFullDuplexRadio, PersistentRadioEndpoint
+        except Exception as exc:
+            self.message_received.emit(f"[SDR ERROR] Failed to import non-GPL SDR modules: {exc}")
+            return False, ""
+
+        env_path = self._resolve_runtime_base() / ".env"
+        if not env_path.is_file():
+            env_path = non_gpl_dir / ".env"
+        radio_cfg = RadioConfig.load(env_path)
+        if cfg.get("sdr_shim_path"):
+            radio_cfg.fdd_shim_path = str(cfg["sdr_shim_path"])
+
+        mock_mode = bool(cfg.get("sdr_mock_mode", False))
+        try:
+            if mock_mode:
+                radio = InMemoryFullDuplexRadio(auto_complete=True)
+                self._port_name = "Mock SDR (Embedded)"
+                self.message_received.emit("[SDR] Starting embedded Mock SDR endpoint...")
+            else:
+                shim_path = radio_cfg.resolve_shim_path()
+                self.message_received.emit(
+                    f"[SDR] Initializing USRP B210 via {shim_path.name} "
+                    f"(TX {radio_cfg.uplink_freq/1e6:.1f}MHz [{radio_cfg.uplink_modulation.upper()}], "
+                    f"RX {radio_cfg.downlink_freq/1e6:.1f}MHz [{radio_cfg.downlink_modulation.upper()}])..."
+                )
+                radio = PersistentRadioEndpoint(
+                    tx_freq=radio_cfg.uplink_freq,
+                    rx_freq=radio_cfg.downlink_freq,
+                    rx_gain=radio_cfg.rx_gain,
+                    tx_gain=radio_cfg.tx_gain,
+                    config=radio_cfg,
+                    role="ground",
+                    shim_path=shim_path,
+                    on_stderr_line=self._on_shim_stderr,
+                )
+                self._port_name = f"USRP B210 ({radio_cfg.uplink_modulation.upper()}/{radio_cfg.downlink_modulation.upper()})"
+            # Perform potentially slow USRP FPGA boot off the GUI thread before wiring Qt timers.
+            radio.start(lambda _frame: None)
+        except Exception as exc:
+            self.message_received.emit(f"[SDR ERROR] Connect failed: {exc}")
+            return False, ""
+
+        base_dir = self._resolve_runtime_base()
+        out_dir = base_dir / "drone_recordings"
+        done_event = threading.Event()
+        state_box: dict = {"ok": False, "error": ""}
+        self._embedded_start_req.emit(radio, (out_dir, radio_cfg), (done_event, state_box))
+        if not done_event.wait(timeout=10.0) or not state_box["ok"]:
+            err = state_box.get("error") or "Timed out starting embedded GroundUnitController"
+            self.message_received.emit(f"[SDR ERROR] {err}")
+            try:
+                radio.close()
+            except Exception:
+                pass
+            return False, ""
+
+        self._embedded_mode = True
+        self._connected = True
+        self.connection_changed.emit(True, self._port_name)
+        self.message_received.emit(f"[SDR] Connected: {self._port_name}")
+        return True, self._port_name
+
+    def _on_embedded_start_req(self, radio, args_tuple, sync_tuple) -> None:
+        out_dir, radio_cfg = args_tuple
+        done_event, state_box = sync_tuple
+        try:
+            from ground_unit.controller import GroundUnitController
+
+            class _EmbeddedGroundController(GroundUnitController):
+                def _next_output_path(self) -> Path:
+                    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                    self._save_sequence += 1
+                    self.output_directory.mkdir(parents=True, exist_ok=True)
+                    return self.output_directory / f"tdoa_received_{stamp}_{self._save_sequence}.json"
+
+            controller = _EmbeddedGroundController(
+                radio,
+                output_directory=out_dir,
+                metrics_directory=out_dir / "sdr_metrics",
+                collector_timeout_seconds=radio_cfg.collector_timeout_seconds,
+                command_interval_seconds=radio_cfg.command_interval_seconds,
+            )
+            controller.logger.on_event = self._on_embedded_logger_event
+            controller.air_state_changed.connect(self._on_embedded_air_state)
+            controller.status_received.connect(self._emit_status_event)
+            controller.data_received.connect(self._on_embedded_data_received)
+            controller.progress_updated.connect(lambda msg: self.message_received.emit(f"[SDR] {msg}"))
+            controller.error.connect(lambda msg: self.message_received.emit(f"[SDR ERROR] Controller: {msg}"))
+            controller.radio_error.connect(lambda msg: self.message_received.emit(f"[SDR ERROR] Radio: {msg}"))
+            controller.start()
+            self._embedded_radio = radio
+            self._embedded_controller = controller
+            state_box["ok"] = True
+        except Exception as exc:
+            state_box["error"] = str(exc)
+        finally:
+            done_event.set()
+
+    def _on_embedded_logger_event(self, event_name: str, record: dict) -> None:
+        if event_name in ("COMMAND_TX", "COMMAND_TX_COMPLETE") or (
+            event_name == "DATA" and record.get("status") == "frame_received"
+        ):
+            summary = " ".join(f"{k}={v}" for k, v in record.items() if k not in ("event", "timestamp", "role"))
+            self.message_received.emit(f"[SDR DAEMON] [{event_name}] {summary}")
+
+    def _on_embedded_air_state(self, state: str) -> None:
+        self.message_received.emit(f"[SDR STATUS] Drone state changed to: {state}")
+        if state == "IDLE" and self._stop_pending:
+            self._stop_pending = False
+            self.message_received.emit("OK:Recording stopped and processed")
+
+    def _on_embedded_data_received(self, path: str, summary: str) -> None:
+        self.message_received.emit(f"[SDR RX] Data received: {os.path.basename(path)} ({summary})")
+        if path and os.path.exists(path):
+            self.json_saved.emit(path)
+
+    def _emit_status_event(self, event_data: dict) -> None:
+        des = event_data.get("desired_state", "")
+        obs = event_data.get("observed_state", "")
+        sess = event_data.get("session_id", "")
+        age = event_data.get("age_seconds")
+        stale = event_data.get("link_stale", False)
+        ack = event_data.get("acknowledged")
+        age_str = f"{age:.1f}s" if isinstance(age, (int, float)) else "never"
+        if ack == "RESTART":
+            self.message_received.emit(f"OK:Air Unit soft-restarted (State: {obs} | Session: {sess})")
+        elif stale:
+            self.message_received.emit(
+                f"[SDR WARN] Air link STALE (last RX: {age_str}) | Desired: {des} | Last Observed: {obs} | Session: {sess}"
+            )
+        else:
+            tag = "LIVE ACK" if ack == "STATUS" else f"Age: {age_str}"
+            self.message_received.emit(
+                f"OK:[SDR STATUS] Desired: {des} | Observed: {obs} | Session: {sess} | {tag}"
+            )
+
+    def _send_embedded_command(self, cmd: str) -> bool:
+        ctrl = self._embedded_controller
+        if ctrl is None:
+            return False
+        if cmd == "START_REC":
+            self.message_received.emit("[SDR] Transmitting START command to Air Unit...")
+            sess = ctrl.request_start()
+            self.command_sent.emit("START_REC")
+            self.message_received.emit(f"[SDR] START command sent over RF (Session: {sess:08x})")
+            return True
+        if cmd == "STOP_REC":
+            self.message_received.emit("[SDR] Transmitting STOP command to Air Unit...")
+            ctrl.request_stop()
+            self._stop_pending = True
+            self.command_sent.emit("STOP_REC")
+            self.message_received.emit("[SDR] STOP command sent over RF")
+            return True
+        if cmd == "STATUS":
+            self.message_received.emit("[SDR] Requesting system status...")
+            ctrl.request_status()
+            age = ctrl.status_age_seconds()
+            obs = getattr(ctrl, "_observed_state", None)
+            self._emit_status_event({
+                "desired_state": ctrl._desired_state.name,
+                "observed_state": obs.name if obs is not None else "UNKNOWN",
+                "session_id": f"{ctrl._session_id:08x}",
+                "age_seconds": age,
+                "link_stale": (age is None or age > 5.0),
+            })
+            self.command_sent.emit("STATUS")
+            return True
+        if cmd == "RESTART":
+            self.message_received.emit("[SDR] Transmitting RESTART command to Air Unit...")
+            ctrl.request_restart()
+            self._stop_pending = False
+            self.command_sent.emit("RESTART")
+            self.message_received.emit("[SDR] RESTART command sent over RF")
+            return True
+        self.message_received.emit(f"[SDR WARN] Unknown command: {cmd}")
+        return False

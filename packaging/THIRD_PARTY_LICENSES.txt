@@ -1,0 +1,20 @@
+THIRD-PARTY SOFTWARE NOTICES AND LICENSES
+===========================================
+
+1. sdr-shims-gpl (uhd_fdd_shim.exe)
+   License: GNU General Public License v3.0 or later (GPL-3.0-or-later)
+   Full License Text: see LICENSE in this directory.
+   Corresponding Source: included locally in shims/src/ (uhd_fdd_shim.py,
+   uhd_fdd_shim.spec, requirements.txt, README.md).
+
+2. Ettus Research USRP Hardware Driver (UHD) & USRP B2xx FPGA/Firmware Images
+   License: GNU General Public License v3.0 (GPL-3.0)
+   Upstream Source Repository: https://github.com/EttusResearch/uhd
+   The uhd_fdd_shim.exe executable is built against the GPL-3.0 UHD Python
+   package and runtime libraries, isolated from the proprietary MDI Ground
+   application via standard input/output pipes and localhost XML-RPC.
+
+3. MDI Ground & sdr-mdi-non-gpl Non-GPL Dependencies
+   - PySide6 (Qt for Python): LGPL-3.0
+   - NumPy / SciPy / PyQtGraph / PySerial: BSD / MIT permissive licenses
+   - liquid-dsp (if bundled as libliquid.dll): MIT / X11 permissive license
