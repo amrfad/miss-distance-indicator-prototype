@@ -234,9 +234,7 @@ class MainDashboard(QMainWindow):
             log_callback=lambda msg: self.log_signal.emit(msg, "INFO"),
             save_directory=self._drone_save_dir,
         )
-        self._serial_bridge.message_received.connect(
-            lambda msg: self._log.log(msg, "DEBUG") if hasattr(self, '_log') else None
-        )
+        self._serial_bridge.message_received.connect(self._on_bridge_message)
 
         self._page_config = ConfigPage(rest_client=self._rest_client)
         self._page_system_check = SystemCheckPage(
@@ -440,6 +438,20 @@ class MainDashboard(QMainWindow):
         if msg.startswith("Received: "):
             clean_msg = msg[len("Received: "):]
         self._serial_bridge.message_received.emit(clean_msg)
+
+    def _on_bridge_message(self, msg: str):
+        if not msg or not hasattr(self, "_log"):
+            return
+        upper = msg.upper()
+        if "[ERROR]" in upper or "[SDR ERROR]" in upper or upper.startswith("ERROR:"):
+            level = "ERROR"
+        elif "[SDR WARN]" in upper or "STALE" in upper or "OVERFLOW" in upper:
+            level = "WARNING"
+        elif "[SDR DAEMON]" in upper or "[COMMAND_TX" in upper or "FRAME_RECEIVED" in upper:
+            level = "DEBUG"
+        else:
+            level = "INFO"
+        self._log.log(msg, level)
 
     def get_logger(self):
         return self._log.log

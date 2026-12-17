@@ -38,6 +38,7 @@ class LogPanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._collapsed = False
+        self._show_debug = False
         self._pending_count = 0  # hitung pesan saat collapsed
         self._build_ui()
 
@@ -72,6 +73,13 @@ class LogPanel(QWidget):
 
         hh.addStretch()
 
+        self._debug_btn = QPushButton("DEBUG: OFF")
+        self._debug_btn.setCheckable(True)
+        self._debug_btn.setChecked(self._show_debug)
+        self._debug_btn.setToolTip("Tampilkan atau sembunyikan log level DEBUG (TX/RX detail)")
+        self._debug_btn.toggled.connect(self.set_show_debug)
+        hh.addWidget(self._debug_btn)
+
         self._clear_btn = QPushButton("CLEAR")
         self._clear_btn.clicked.connect(self.clear)
         hh.addWidget(self._clear_btn)
@@ -91,11 +99,14 @@ class LogPanel(QWidget):
     # ── Public API ──────────────────────────────────────────────────────
 
     def log(self, message: str, level: str = "INFO"):
+        level_upper = str(level).upper()
+        if level_upper == "DEBUG" and not self._show_debug:
+            return
         ts = QDateTime.currentDateTime().toString("hh:mm:ss")
-        color = self._COLORS.get(level, "#64748b")
+        color = self._COLORS.get(level_upper, "#64748b")
         line = (
             f'<span style="color:#94a3b8">[{ts}]</span> '
-            f'<span style="color:{color};font-weight:bold">[{level}]</span> '
+            f'<span style="color:{color};font-weight:bold">[{level_upper}]</span> '
             f'<span style="color:#1e293b">{message}</span>'
         )
         self._console.append(line)
@@ -105,6 +116,16 @@ class LogPanel(QWidget):
         if self._collapsed:
             self._pending_count += 1
             self._pending_lbl.setText(f"({self._pending_count} new)")
+
+    def set_show_debug(self, enabled: bool):
+        """Tampilkan (True) atau sembunyikan (False) log level DEBUG."""
+        self._show_debug = bool(enabled)
+        if self._debug_btn.isChecked() != self._show_debug:
+            self._debug_btn.setChecked(self._show_debug)
+        self._debug_btn.setText("DEBUG: ON" if self._show_debug else "DEBUG: OFF")
+
+    def is_debug_enabled(self) -> bool:
+        return self._show_debug
 
     def clear(self):
         self._console.clear()
