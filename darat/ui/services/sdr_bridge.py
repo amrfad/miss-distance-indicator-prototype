@@ -562,7 +562,10 @@ class SdrBridge(QObject):
             self.message_received.emit(f"[SDR ERROR] Failed to import non-GPL SDR modules: {exc}")
             return False, ""
 
-        env_path = self._resolve_runtime_base() / ".env"
+        base_runtime = self._resolve_runtime_base()
+        env_path = base_runtime / "config" / ".env"
+        if not env_path.is_file():
+            env_path = base_runtime / ".env"
         if not env_path.is_file():
             env_path = non_gpl_dir / ".env"
         radio_cfg = RadioConfig.load(env_path)

@@ -29,8 +29,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "usrpdriver"; Description: "Install USRP B210 WinUSB Driver (if bundled)"; GroupDescription: "Hardware Drivers:"
 
 [Dirs]
-; Allow operator to edit .env, ground_config_override.json, and save recordings
+; Allow operator to edit config/.env, config/ground_config_override.json, and save recordings
 Name: "{app}"; Permissions: users-modify
+Name: "{app}\config"; Permissions: users-modify
 Name: "{app}\drone_recordings"; Permissions: users-modify
 
 [Files]

@@ -40,14 +40,16 @@ New-Item -ItemType Directory -Path $OutPortable | Out-Null
 # Copy MDI_Ground output
 Copy-Item -Recurse -Force (Join-Path $MdiRoot "dist\MDI_Ground\*") $OutPortable
 
-# Copy mutable default configs & writable recordings directory
+# Copy mutable default configs (into config/) & writable recordings directory
+$CfgOut = Join-Path $OutPortable "config"
+New-Item -ItemType Directory -Force -Path $CfgOut | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $OutPortable "drone_recordings") | Out-Null
 $EnvSrc = Join-Path $NonGplPath ".env"
 if (-not (Test-Path $EnvSrc)) { $EnvSrc = Join-Path $NonGplPath ".env.example" }
-Copy-Item -Force $EnvSrc (Join-Path $OutPortable ".env")
+Copy-Item -Force $EnvSrc (Join-Path $CfgOut ".env")
 $GroundCfgSrc = Join-Path $MdiRoot "darat\core\config\ground_config_override.json"
 if (Test-Path $GroundCfgSrc) {
-    Copy-Item -Force $GroundCfgSrc (Join-Path $OutPortable "ground_config_override.json")
+    Copy-Item -Force $GroundCfgSrc (Join-Path $CfgOut "ground_config_override.json")
 }
 Copy-Item -Force (Join-Path $PSScriptRoot "install_usrp_driver.bat") (Join-Path $OutPortable "install_usrp_driver.bat")
 
