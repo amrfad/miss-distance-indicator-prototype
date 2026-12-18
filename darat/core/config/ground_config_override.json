@@ -1,10 +1,6 @@
 {
   "comm_backend": "SDR",
-  "sdr_ipc_host": "127.0.0.1",
-  "sdr_ipc_port": 5005,
   "sdr_mock_mode": false,
-  "sdr_connect_timeout": 35.0,
-  "sdr_python_path": "/home/genadratama/radioconda/bin/python",
   "baud_rate": 57600,
   "serial_timeout": 1.0,
   "serial_port": "COM6",
@@ -22,34 +18,34 @@
   ],
   "mic_positions": {
     "mic0": {
-      "x": -0.9,
-      "y": 0.62,
+      "x": 0.0,
+      "y": 0.0,
       "z": 0.0
     },
     "mic1": {
-      "x": 0.95,
-      "y": 0.61,
+      "x": 0.0,
+      "y": 0.0,
       "z": 0.0
     },
     "mic2": {
-      "x": -0.07,
-      "y": -0.94,
-      "z": -0.2
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0
     },
     "mic3": {
-      "x": 0.32,
-      "y": -0.82,
-      "z": 0.35
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0
     },
     "mic4": {
-      "x": -0.13,
-      "y": -0.55,
-      "z": -0.28
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0
     },
     "mic5": {
-      "x": 0.15,
-      "y": -0.05,
-      "z": -0.27
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0
     }
   }
 }
