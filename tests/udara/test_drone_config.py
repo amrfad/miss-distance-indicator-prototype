@@ -138,3 +138,22 @@ def test_when_unknown_param_updated_then_raises_unknown_param_error(manager):
     """UT-CFG-09: Unknown configuration keys are rejected explicitly."""
     with pytest.raises(UnknownParamError):
         manager.update({"not_a_real_param": 123})
+
+
+def test_when_debug_timing_params_updated_via_rest_then_no_restart_required(manager):
+    """UT-CFG-10: Debug timing log params default off and update live without restart."""
+    defaults = manager.get_all()
+    assert defaults["debug_timing_log"] is False
+    assert defaults["debug_timing_csv_path"] == ""
+
+    res = manager.update(
+        {"debug_timing_log": True, "debug_timing_csv_path": "/tmp/env_test.csv"},
+        source="rest",
+    )
+    assert res["requires_restart"] is False
+    assert manager.get_all()["debug_timing_log"] is True
+    assert manager.get_all()["debug_timing_csv_path"] == "/tmp/env_test.csv"
+
+    res_empty = manager.update({"debug_timing_csv_path": ""}, source="rest")
+    assert res_empty["requires_restart"] is False
+    assert manager.get_all()["debug_timing_csv_path"] == ""

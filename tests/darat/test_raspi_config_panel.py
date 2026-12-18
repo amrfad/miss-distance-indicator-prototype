@@ -42,6 +42,27 @@ class TestRaspiConfigPanelConditionalUI(unittest.TestCase):
         self.assertFalse(self.panel._sdr_section.isHidden())
         self.assertTrue(self.panel._serial_container.isHidden())
 
+    def test_debug_timing_toggle_and_roundtrip_without_restart(self):
+        """IT-GUI-05: Debug timing mode toggles path input and round-trips without restart."""
+        self.assertFalse(self.panel.debug_timing_log.isChecked())
+        self.assertFalse(self.panel.debug_timing_csv_path.isEnabled())
+
+        self.panel.debug_timing_log.setChecked(True)
+        self.assertTrue(self.panel.debug_timing_csv_path.isEnabled())
+
+        self.panel.set_config({
+            "debug_timing_log": True,
+            "debug_timing_csv_path": "/home/pi/env_45c.csv",
+        })
+        self.assertTrue(self.panel.debug_timing_log.isChecked())
+        self.assertTrue(self.panel.debug_timing_csv_path.isEnabled())
+        self.assertEqual(self.panel.debug_timing_csv_path.text(), "/home/pi/env_45c.csv")
+        self.assertTrue(self.panel._restart_banner.isHidden())
+
+        values = self.panel._get_values_from_ui()
+        self.assertTrue(values["debug_timing_log"])
+        self.assertEqual(values["debug_timing_csv_path"], "/home/pi/env_45c.csv")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

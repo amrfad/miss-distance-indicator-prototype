@@ -32,15 +32,17 @@ from .config import (
     TIMESTAMP_FORMAT,
     LOG_TIMESTAMP_FORMAT,
     POST_RECORDING_DELAY,
-    DEVICE_PROFILES
+    DEVICE_PROFILES,
+    DEBUG_TIMING_DEFAULT_FILENAME,
 )
 from .config_manager import get_global_config_manager
+from .profiler import ChunkProfiler
 
 
 class DroneAudioSystem:
     """Sistem utama yang mengkoordinasi semua module dengan continuous streaming."""
 
-    def __init__(self, comms=None):
+    def __init__(self, comms=None, profiler=None):
         """Initialize sistem dengan semua module yang diperlukan."""
         self.recorder = AudioRecorder()
 
@@ -50,6 +52,7 @@ class DroneAudioSystem:
 
         self.detector = EventDetector()
         self.comms = comms if comms is not None else SerialCommunicator()
+        self.profiler = profiler if profiler is not None else ChunkProfiler()
 
         self.current_session_id = None
         self.current_session_dir = None
@@ -313,6 +316,27 @@ class DroneAudioSystem:
         active_indices = self.recorder.get_active_take_indices()
         keep_audio = cfg.get("keep_audio_files", True)
 
+        debug_timing_enabled = bool(cfg.get("debug_timing_log", False))
+        custom_csv = str(cfg.get("debug_timing_csv_path", "") or "").strip()
+        timing_csv_path = (
+            custom_csv
+            if custom_csv
+            else os.path.join(
+                self.current_session_dir or self.base_output_dir,
+                DEBUG_TIMING_DEFAULT_FILENAME,
+            )
+        )
+        timer = self.profiler.start_chunk(
+            enabled=debug_timing_enabled, csv_path=timing_csv_path
+        )
+
+        duration = 0.0
+        healthy_names: list[str] = []
+        excluded_mics: dict = {}
+        events: list = []
+        op_mode = cfg.get("operation_mode", "OFFLINE")
+        status = "OK"
+
         # Buat subfolder chunk dengan timestamp
         ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         chunk_name = f"chunk_{ts}"
@@ -323,157 +347,185 @@ class DroneAudioSystem:
 
         try:
             # 1. Konversi raw bytes → numpy array → WAV
-            data_np = self._raw_bytes_to_ndarray(raw_bytes, bpf, self.recorder.active_channels)
-            if data_np is None or data_np.shape[0] == 0:
-                print(f"[CHUNK] Konversi bytes gagal, skip chunk {chunk_name}")
-                shutil.rmtree(chunk_dir, ignore_errors=True)
-                return
+            with timer.stage("io"):
+                data_np = self._raw_bytes_to_ndarray(raw_bytes, bpf, self.recorder.active_channels)
+                if data_np is None or data_np.shape[0] == 0:
+                    print(f"[CHUNK] Konversi bytes gagal, skip chunk {chunk_name}")
+                    shutil.rmtree(chunk_dir, ignore_errors=True)
+                    status = "CONVERSION_FAILED"
+                    return
 
-            self._write_wav(chunk_wav_path, data_np, sample_rate)
-            duration = data_np.shape[0] / sample_rate
-            print(f"\n[CHUNK #{chunk_idx}] Processing {chunk_name} (offset: {chunk_offset_sec:.2f}s, dur: {duration:.2f}s)")
+                self._write_wav(chunk_wav_path, data_np, sample_rate)
+                duration = data_np.shape[0] / sample_rate
+                print(f"\n[CHUNK #{chunk_idx}] Processing {chunk_name} (offset: {chunk_offset_sec:.2f}s, dur: {duration:.2f}s)")
 
             # 1b. Per-chunk mic health detection (method-agnostic, isolasi sebelum DSP)
-            health = assess_chunk_mic_health(data_np, active_indices)
-            healthy_indices = health.healthy_indices
-            healthy_names = health.healthy_names
-            excluded_mics = health.excluded_mics
+            with timer.stage("mic_health"):
+                health = assess_chunk_mic_health(data_np, active_indices)
+                healthy_indices = health.healthy_indices
+                healthy_names = health.healthy_names
+                excluded_mics = health.excluded_mics
 
-            if excluded_mics:
-                print(
-                    f"[MIC HEALTH] Chunk #{chunk_idx}: {len(healthy_names)}/{len(active_indices)} mic sehat "
-                    f"| excluded={excluded_mics}"
-                )
+                if excluded_mics:
+                    print(
+                        f"[MIC HEALTH] Chunk #{chunk_idx}: {len(healthy_names)}/{len(active_indices)} mic sehat "
+                        f"| excluded={excluded_mics}"
+                    )
 
-            if not healthy_indices:
-                print(f"[MIC HEALTH] Tidak ada mic sehat pada chunk #{chunk_idx}, skip DSP.")
-                if not keep_audio:
-                    shutil.rmtree(chunk_dir, ignore_errors=True)
-                return
+                if not healthy_indices:
+                    print(f"[MIC HEALTH] Tidak ada mic sehat pada chunk #{chunk_idx}, skip DSP.")
+                    if not keep_audio:
+                        shutil.rmtree(chunk_dir, ignore_errors=True)
+                    status = "NO_HEALTHY_MICS"
+                    return
 
             # 2. Extract & filter channels (HANYA mic sehat, pertahankan nama mic asli)
-            original_files, data, sr, actual_duration = self.processor.extract_channels(
-                chunk_wav_path,
-                chunk_dir,
-                sr_override=sample_rate,
-                channel_indices=healthy_indices,
-                mic_names=healthy_names,
-            )
-            if not original_files:
-                print(f"[CHUNK] Ekstraksi channel gagal: {chunk_name}")
-                if not keep_audio:
-                    shutil.rmtree(chunk_dir, ignore_errors=True)
-                return
+            with timer.stage("extract"):
+                original_files, data, sr, actual_duration = self.processor.extract_channels(
+                    chunk_wav_path,
+                    chunk_dir,
+                    sr_override=sample_rate,
+                    channel_indices=healthy_indices,
+                    mic_names=healthy_names,
+                )
+                if not original_files:
+                    print(f"[CHUNK] Ekstraksi channel gagal: {chunk_name}")
+                    if not keep_audio:
+                        shutil.rmtree(chunk_dir, ignore_errors=True)
+                    status = "EXTRACT_FAILED"
+                    return
 
-            filtered_files, filtered_data = self.processor.filter_channels(
-                data, sr, chunk_dir, channel_indices=healthy_indices, mic_names=healthy_names
-            )
+            with timer.stage("filter"):
+                filtered_files, filtered_data = self.processor.filter_channels(
+                    data, sr, chunk_dir, channel_indices=healthy_indices, mic_names=healthy_names
+                )
 
             # 3. Detect events (hanya dari file *_filtered.wav milik mic sehat)
-            events = self.detector.detect_events(chunk_dir)
+            with timer.stage("detect"):
+                events = self.detector.detect_events(chunk_dir)
 
             # 4. Cut event clips
-            processed_events = self.processor.save_event_clips(
-                filtered_data, sr, events, chunk_dir,
-                padding=cfg.get("event_padding_sec", EVENT_PADDING_SEC),
-                channel_indices=healthy_indices,
-                mic_names=healthy_names,
-            )
+            with timer.stage("clip"):
+                processed_events = self.processor.save_event_clips(
+                    filtered_data, sr, events, chunk_dir,
+                    padding=cfg.get("event_padding_sec", EVENT_PADDING_SEC),
+                    channel_indices=healthy_indices,
+                    mic_names=healthy_names,
+                )
 
             # 5. Calculate TDOA (hanya jika >= 3 mic sehat; jika 1-2 mic tetap lapor event-only)
-            tdoa_results = []
-            for event in processed_events:
-                if len(healthy_indices) >= 3:
-                    start_sample = max(0, int(event["padded_start"] * sr))
-                    end_sample = min(filtered_data.shape[0], int(event["padded_end"] * sr))
-                    event_audio = filtered_data[start_sample:end_sample, :]
-                    event_tdoa = calculate_all_tdoa(
-                        event_audio,
-                        sr,
-                        channel_indices=healthy_indices,
-                        mic_names=healthy_names,
-                    )
-                    degraded_reason = None
-                else:
-                    event_tdoa = {}
-                    degraded_reason = "INSUFFICIENT_MICS"
+            with timer.stage("tdoa"):
+                tdoa_results = []
+                for event in processed_events:
+                    if len(healthy_indices) >= 3:
+                        start_sample = max(0, int(event["padded_start"] * sr))
+                        end_sample = min(filtered_data.shape[0], int(event["padded_end"] * sr))
+                        event_audio = filtered_data[start_sample:end_sample, :]
+                        event_tdoa = calculate_all_tdoa(
+                            event_audio,
+                            sr,
+                            channel_indices=healthy_indices,
+                            mic_names=healthy_names,
+                        )
+                        degraded_reason = None
+                    else:
+                        event_tdoa = {}
+                        degraded_reason = "INSUFFICIENT_MICS"
 
-                orig_start = event.get("original_start", 0.0)
-                orig_end = event.get("original_end", 0.0)
-                abs_start = round(chunk_offset_sec + orig_start, 3)
-                abs_end = round(chunk_offset_sec + orig_end, 3)
+                    orig_start = event.get("original_start", 0.0)
+                    orig_end = event.get("original_end", 0.0)
+                    abs_start = round(chunk_offset_sec + orig_start, 3)
+                    abs_end = round(chunk_offset_sec + orig_end, 3)
 
-                ev_entry = {
-                    "event_number": event["event_number"],
-                    "session_id": self.current_session_id or "unknown_session",
-                    "chunk_index": chunk_idx,
-                    "chunk_offset_sec": chunk_offset_sec,
-                    "chunk_timestamp": ts,
-                    "event_start_in_chunk": orig_start,
-                    "event_end_in_chunk": orig_end,
-                    "event_abs_start_sec": abs_start,
-                    "event_abs_end_sec": abs_end,
-                    "active_mics": list(healthy_names),
-                    "excluded_mics": dict(excluded_mics),
-                    "tdoa": event_tdoa,
-                }
-                if degraded_reason:
-                    ev_entry["degraded_reason"] = degraded_reason
-                tdoa_results.append(ev_entry)
+                    ev_entry = {
+                        "event_number": event["event_number"],
+                        "session_id": self.current_session_id or "unknown_session",
+                        "chunk_index": chunk_idx,
+                        "chunk_offset_sec": chunk_offset_sec,
+                        "chunk_timestamp": ts,
+                        "event_start_in_chunk": orig_start,
+                        "event_end_in_chunk": orig_end,
+                        "event_abs_start_sec": abs_start,
+                        "event_abs_end_sec": abs_end,
+                        "active_mics": list(healthy_names),
+                        "excluded_mics": dict(excluded_mics),
+                        "tdoa": event_tdoa,
+                    }
+                    if degraded_reason:
+                        ev_entry["degraded_reason"] = degraded_reason
+                    tdoa_results.append(ev_entry)
 
             # 6. Simpan TDOA JSON
-            rec_status = self.recorder.get_status()
-            profile_name = rec_status.get("profile", "Unknown")
-            num_mics = len(healthy_names)
-            num_tdoa_pairs = num_mics * (num_mics - 1) // 2 if num_mics >= 3 else 0
+            with timer.stage("json"):
+                rec_status = self.recorder.get_status()
+                profile_name = rec_status.get("profile", "Unknown")
+                num_mics = len(healthy_names)
+                num_tdoa_pairs = num_mics * (num_mics - 1) // 2 if num_mics >= 3 else 0
 
-            extra_info = {
-                "type": "TDOA_RESULTS",
-                "chunk_name": chunk_name,
-                "chunk_duration_sec": duration,
-                "device_profile": profile_name,
-                "format": rec_status.get("format", "Unknown"),
-                "channels": rec_status.get("channels", 0),
-                "num_mics": num_mics,
-                "num_tdoa_pairs": num_tdoa_pairs,
-                "active_mics": list(healthy_names),
-                "excluded_mics": dict(excluded_mics),
-            }
+                extra_info = {
+                    "type": "TDOA_RESULTS",
+                    "chunk_name": chunk_name,
+                    "chunk_duration_sec": duration,
+                    "device_profile": profile_name,
+                    "format": rec_status.get("format", "Unknown"),
+                    "channels": rec_status.get("channels", 0),
+                    "num_mics": num_mics,
+                    "num_tdoa_pairs": num_tdoa_pairs,
+                    "active_mics": list(healthy_names),
+                    "excluded_mics": dict(excluded_mics),
+                }
 
-            tdoa_json_path = os.path.join(chunk_dir, "tdoa.json")
-            log_ts = datetime.now().strftime(LOG_TIMESTAMP_FORMAT)
-            DataLogger.save_events_json(
-                tdoa_json_path,
-                chunk_name,
-                log_ts,
-                tdoa_results,
-                duration,
-                sr,
-                extra_info=extra_info
-            )
+                tdoa_json_path = os.path.join(chunk_dir, "tdoa.json")
+                log_ts = datetime.now().strftime(LOG_TIMESTAMP_FORMAT)
+                DataLogger.save_events_json(
+                    tdoa_json_path,
+                    chunk_name,
+                    log_ts,
+                    tdoa_results,
+                    duration,
+                    sr,
+                    extra_info=extra_info
+                )
 
-            print(f"[CHUNK] {len(events)} event(s), TDOA saved to {tdoa_json_path}")
+                print(f"[CHUNK] {len(events)} event(s), TDOA saved to {tdoa_json_path}")
 
             # 7. Kirim ke ground
-            op_mode = cfg.get("operation_mode", "OFFLINE")
-            if op_mode == "ONLINE":
-                if self.comms and self.comms.send_file(tdoa_json_path):
-                    print(f"[CHUNK] TDOA sent successfully.")
+            with timer.stage("tx"):
+                if op_mode == "ONLINE":
+                    if self.comms and self.comms.send_file(tdoa_json_path):
+                        print(f"[CHUNK] TDOA sent successfully.")
+                    else:
+                        print(f"[CHUNK] Failed to send TDOA (comms unavailable or send error).")
+                elif op_mode == "SDR":
+                    print(f"[CHUNK] SDR mode — TDOA saved to {tdoa_json_path} for SDR broadcast")
                 else:
-                    print(f"[CHUNK] Failed to send TDOA (comms unavailable or send error).")
-            elif op_mode == "SDR":
-                print(f"[CHUNK] SDR mode — TDOA saved to {tdoa_json_path} for SDR broadcast")
-            else:
-                print(f"[CHUNK] OFFLINE mode — skip serial transmission")
+                    print(f"[CHUNK] OFFLINE mode — skip serial transmission")
 
             # 8. Hapus file audio jika dikonfigurasi
-            if not keep_audio:
-                self._cleanup_audio_files(chunk_dir, tdoa_json_path)
+            with timer.stage("cleanup"):
+                if not keep_audio:
+                    self._cleanup_audio_files(chunk_dir, tdoa_json_path)
 
         except Exception as e:
             import traceback
+            status = "ERROR"
             print(f"[ERROR] Chunk processing failed: {e}")
             traceback.print_exc()
+        finally:
+            timer.finish(
+                status=status,
+                session_id=self.current_session_id or "",
+                chunk_idx=chunk_idx,
+                chunk_offset_sec=chunk_offset_sec,
+                chunk_duration_sec=duration,
+                queue_depth=self.chunk_queue.qsize(),
+                operation_mode=op_mode,
+                filter_method=cfg.get("filter_method", ""),
+                tdoa_method=cfg.get("tdoa_method", ""),
+                num_healthy_mics=len(healthy_names),
+                num_excluded_mics=len(excluded_mics),
+                event_count=len(events),
+            )
 
     # ------------------------------------------------------------------
     # Helpers
