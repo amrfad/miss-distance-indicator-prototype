@@ -4,6 +4,7 @@ param(
     [string]$SdrNonGplDir = "..\..\sdr\sdr-mdi-non-gpl",
     [string]$SdrShimsGplDir = "..\..\sdr\sdr-shims-gpl",
     [string]$UsrpDriverDir = "",
+    [string]$UhdImagesDir = "",
     [switch]$SkipInstaller
 )
 
@@ -53,11 +54,29 @@ if (Test-Path $GroundCfgSrc) {
 }
 Copy-Item -Force (Join-Path $PSScriptRoot "install_usrp_driver.bat") (Join-Path $OutPortable "install_usrp_driver.bat")
 
-# Optionally bundle WinUSB driver INF folder
-if ($UsrpDriverDir -and (Test-Path $UsrpDriverDir)) {
-    $DstDrv = Join-Path $OutPortable "drivers\usrp_winusb"
-    New-Item -ItemType Directory -Force -Path $DstDrv | Out-Null
-    Copy-Item -Recurse -Force (Join-Path $UsrpDriverDir "*") $DstDrv
+# Bundle WinUSB driver INF folder (explicit -UsrpDriverDir or auto-detected)
+$DriverCandidates = @(
+    $UsrpDriverDir,
+    (Join-Path $PSScriptRoot "drivers\usrp_winusb"),
+    (Join-Path $PSScriptRoot "drivers\erllc_uhd_winusb_driver"),
+    "C:\Program Files\UHD\share\uhd\drivers"
+) | Where-Object { $_ -and (Test-Path $_) }
+
+$BundledDriver = $false
+foreach ($DrvCand in $DriverCandidates) {
+    $InfFile = Get-ChildItem -Path $DrvCand -Recurse -Filter "*.inf" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($InfFile) {
+        $DrvSrc = $InfFile.DirectoryName
+        $DstDrv = Join-Path $OutPortable "drivers\usrp_winusb"
+        New-Item -ItemType Directory -Force -Path $DstDrv | Out-Null
+        Copy-Item -Recurse -Force (Join-Path $DrvSrc "*") $DstDrv
+        Write-Host "[OK] Bundled USRP WinUSB driver from: $DrvSrc"
+        $BundledDriver = $true
+        break
+    }
+}
+if (-not $BundledDriver) {
+    Write-Warning "USRP WinUSB driver not bundled. Extract erllc_uhd_winusb_driver.zip into 'packaging\drivers\usrp_winusb' or pass -UsrpDriverDir."
 }
 
 # Copy isolated GPL shims/ folder
@@ -65,22 +84,37 @@ $ShimOut = Join-Path $OutPortable "shims"
 New-Item -ItemType Directory -Force -Path $ShimOut | Out-Null
 Copy-Item -Recurse -Force (Join-Path $ShimsPath "dist\uhd_fdd_shim\*") $ShimOut
 
-# Copy ONLY B2xx firmware/FPGA images from radioconda UHD share dir
+# Copy ONLY B2xx firmware/FPGA images (check explicit param, UHD_IMAGES_DIR, radioconda, and Program Files UHD)
 $RadioRoot = Split-Path -Parent $RadiocondaPython
 $ImgCandidates = @(
+    $UhdImagesDir,
+    $env:UHD_IMAGES_DIR,
     (Join-Path $RadioRoot "Library\share\uhd\images"),
-    (Join-Path $RadioRoot "share\uhd\images")
-)
+    (Join-Path $RadioRoot "share\uhd\images"),
+    "C:\Program Files\UHD\share\uhd\images",
+    "C:\Program Files (x86)\UHD\share\uhd\images"
+) | Where-Object { $_ } | Select-Object -Unique
+
 $UhdImgsOut = Join-Path $ShimOut "uhd_images"
 New-Item -ItemType Directory -Force -Path $UhdImgsOut | Out-Null
+$CopiedImages = 0
 foreach ($ImgDir in $ImgCandidates) {
     if (Test-Path $ImgDir) {
         foreach ($Pattern in @("usrp_b200_fw.hex", "usrp_b210_fpga.*", "usrp_b200_bl.*", "usrp_b205mini_*")) {
-            Get-ChildItem -Path $ImgDir -Filter $Pattern -ErrorAction SilentlyContinue |
-                Copy-Item -Destination $UhdImgsOut -Force
+            $Files = Get-ChildItem -Path $ImgDir -Filter $Pattern -ErrorAction SilentlyContinue
+            foreach ($File in $Files) {
+                Copy-Item -Path $File.FullName -Destination $UhdImgsOut -Force
+                $CopiedImages++
+            }
         }
-        break
+        if ($CopiedImages -gt 0) {
+            Write-Host "[OK] Copied $CopiedImages UHD B2xx image file(s) from: $ImgDir"
+            break
+        }
     }
+}
+if ($CopiedImages -eq 0) {
+    Write-Warning "No UHD B2xx images found! Run uhd_images_downloader -t b2xx or pass -UhdImagesDir."
 }
 
 # Copy GPL-3.0 compliance files & Corresponding Source (Section 6a)

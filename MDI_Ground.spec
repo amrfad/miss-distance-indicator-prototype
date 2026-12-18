@@ -17,12 +17,24 @@ if _NON_GPL_DIR.is_dir():
 _BINARIES = []
 _LIQUID_CANDIDATES = [
     os.environ.get("LIQUID_DLL_PATH", ""),
+    str(_NON_GPL_DIR / "dsp" / "native" / "win-x64" / "libliquid.dll"),
     str(_NON_GPL_DIR / "libliquid.dll"),
     str(_NON_GPL_DIR / "dsp" / "libliquid.dll"),
 ]
 for _cand in _LIQUID_CANDIDATES:
     if _cand and Path(_cand).is_file():
-        _BINARIES.append((str(Path(_cand).resolve()), "."))
+        _BINARIES.append((str(Path(_cand).resolve()), "dsp/native/win-x64"))
+        break
+
+_LIQUID_FAST_CANDIDATES = [
+    os.environ.get("LIQUID_FAST_DLL_PATH", ""),
+    str(_NON_GPL_DIR / "dsp" / "native" / "win-x64" / "liquid_fast.dll"),
+    str(_NON_GPL_DIR / "dsp" / "liquid_fast.dll"),
+]
+for _cand in _LIQUID_FAST_CANDIDATES:
+    if _cand and Path(_cand).is_file():
+        _BINARIES.append((str(Path(_cand).resolve()), "dsp/native/win-x64"))
+        break
 
 a = Analysis(
     ['darat/main.py'],
