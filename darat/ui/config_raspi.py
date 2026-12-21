@@ -718,13 +718,18 @@ class RaspiConfigPanel(QWidget):
                 "baud_rate changed on drone.\nMake sure Ground Station baud_rate matches!"
             )
 
-        restart_params = [
-            k for k in _RESTART_REQUIRED
-            if k in cfg and cfg[k] != self.current_config.get(k)
-        ]
+        changed = {
+            k: v for k, v in cfg.items()
+            if v != self.current_config.get(k)
+        }
+        if not changed:
+            self._restart_banner.setVisible(False)
+            return
+
+        restart_params = [k for k in changed if k in _RESTART_REQUIRED]
 
         self.current_config = cfg
-        self.config_save_requested.emit(cfg)
+        self.config_save_requested.emit(changed)
 
         if restart_params:
             names = ", ".join(restart_params[:3])

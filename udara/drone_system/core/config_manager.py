@@ -590,12 +590,15 @@ class ConfigManager:
             # 3. Cross-parameter validation
             self._validate(merged)
 
-            # 4. Apply
+            # 4. Check which restart-required keys actually changed, then apply
+            restart_params = [
+                k for k in coerced
+                if k in _RESTART_KEYS and coerced[k] != self._config.get(k)
+            ]
             self._config.update(coerced)
             self._store.save(self._config)
 
             # 5. Build result
-            restart_params = [k for k in coerced if k in _RESTART_KEYS]
             return {
                 "updated": coerced,
                 "requires_restart": bool(restart_params),

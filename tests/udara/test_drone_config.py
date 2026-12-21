@@ -157,3 +157,11 @@ def test_when_debug_timing_params_updated_via_rest_then_no_restart_required(mana
     res_empty = manager.update({"debug_timing_csv_path": ""}, source="rest")
     assert res_empty["requires_restart"] is False
     assert manager.get_all()["debug_timing_csv_path"] == ""
+
+
+def test_when_restart_param_updated_with_same_value_then_no_restart_required(manager):
+    """UT-CFG-11: Sending unchanged restart-required key does not trigger requires_restart."""
+    current_mode = manager.get("operation_mode")
+    res = manager.update({"operation_mode": current_mode}, source="rest")
+    assert res["requires_restart"] is False
+    assert res["restart_params"] == []

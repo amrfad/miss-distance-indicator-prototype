@@ -158,7 +158,7 @@ class ConfigPage(QWidget):
         self._rest.ground_config_reset.connect(self._on_ground_config_loaded)
 
         self._rest.drone_config_received.connect(self._on_drone_config_loaded)
-        self._rest.drone_config_updated.connect(self._on_drone_config_loaded)
+        self._rest.drone_config_updated.connect(self._on_drone_config_updated)
         self._rest.drone_restarted.connect(
             lambda _: self.log_message.emit("Drone restart command accepted", "INFO")
         )
@@ -200,6 +200,19 @@ class ConfigPage(QWidget):
     def _on_drone_config_loaded(self, cfg: dict):
         self.raspi_config.set_config(cfg)
         self.log_message.emit("[CONFIG] Drone config successfully synced with backend.", "INFO")
+
+    def _on_drone_config_updated(self, payload: dict):
+        if isinstance(payload, dict) and isinstance(payload.get("updated"), dict):
+            merged = {**self.raspi_config.current_config, **payload["updated"]}
+            self.raspi_config.set_config(merged)
+            if payload.get("requires_restart"):
+                self.raspi_config._restart_banner.setVisible(True)
+                msg = payload.get("message") or "Some parameters require a drone restart to take effect."
+                self.log_message.emit(f"[CONFIG] {msg}", "WARNING")
+            else:
+                self.log_message.emit("[CONFIG] Drone config saved and synced with backend.", "INFO")
+        else:
+            self._on_drone_config_loaded(payload)
 
     def _on_filter_schemas_loaded(self, schemas: dict):
         """Update filter form di RaspiConfigPanel dengan skema dari drone."""
