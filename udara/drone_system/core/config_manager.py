@@ -398,6 +398,19 @@ _PARAM_SCHEMA = [
         "type": "object", "default": {},
         "category": "runtime", "requires_restart": False, "unit": None,
     },
+    # ── Debug / Environmental Testing ─────────────────────────────────
+    {
+        "key": "debug_timing_log", "label": "Debug Timing CSV Log",
+        "description": "[DEBUGGING MODE] Catat waktu pemrosesan per chunk ke CSV untuk environmental testing/benchmarking. Matikan saat operasi normal.",
+        "type": "boolean", "default": False,
+        "category": "ground_only", "requires_restart": False, "unit": None,
+    },
+    {
+        "key": "debug_timing_csv_path", "label": "Debug Timing CSV Path",
+        "description": "[DEBUGGING MODE] Path CSV custom di Raspberry Pi. Kosong = otomatis ke <session_dir>/chunk_timing.csv",
+        "type": "string", "default": "",
+        "category": "ground_only", "requires_restart": False, "unit": None,
+    },
 ]
 
 # Mapping: key (snake_case) → nama variabel di config.py (UPPER_CASE)
@@ -443,6 +456,8 @@ _KEY_TO_CONFIG_VAR = {
     "keep_audio_files": "KEEP_AUDIO_FILES",
     "filter_method": "FILTER_METHOD",
     "filter_configs": "FILTER_CONFIGS",
+    "debug_timing_log": "DEBUG_TIMING_LOG",
+    "debug_timing_csv_path": "DEBUG_TIMING_CSV_PATH",
 }
 
 _GROUND_ONLY_KEYS: set[str] = {
@@ -450,6 +465,9 @@ _GROUND_ONLY_KEYS: set[str] = {
 }
 _RUNTIME_KEYS: set[str] = {
     s["key"] for s in _PARAM_SCHEMA if s["category"] == "runtime"
+}
+_RESTART_KEYS: set[str] = {
+    s["key"] for s in _PARAM_SCHEMA if s.get("requires_restart", False)
 }
 _ALL_KEYS: set[str] = _GROUND_ONLY_KEYS | _RUNTIME_KEYS
 
@@ -572,12 +590,15 @@ class ConfigManager:
             # 3. Cross-parameter validation
             self._validate(merged)
 
-            # 4. Apply
+            # 4. Check which restart-required keys actually changed, then apply
+            restart_params = [
+                k for k in coerced
+                if k in _RESTART_KEYS and coerced[k] != self._config.get(k)
+            ]
             self._config.update(coerced)
             self._store.save(self._config)
 
             # 5. Build result
-            restart_params = [k for k in coerced if k in _GROUND_ONLY_KEYS]
             return {
                 "updated": coerced,
                 "requires_restart": bool(restart_params),

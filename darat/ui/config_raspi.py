@@ -101,6 +101,9 @@ class RaspiConfigPanel(QWidget):
         "chunk_duration_sec": 5.0,
         "chunk_overlap_sec": 1.0,
         "keep_audio_files": True,
+        # Debug / Environmental Testing
+        "debug_timing_log": False,
+        "debug_timing_csv_path": "",
         # Filter Strategy Pattern
         "filter_method": "spectral_gating",
         "filter_configs": {},
@@ -136,7 +139,7 @@ class RaspiConfigPanel(QWidget):
         self._sidebar_list = QListWidget()
         self._sidebar_list.setObjectName("configSidebar")
         self._sidebar_list.setFixedWidth(170)
-        self._sidebar_list.addItems(["General", "Audio", "Detection", "Filter", "Timing"])
+        self._sidebar_list.addItems(["General", "Audio", "Detection", "Filter", "Timing", "Debug"])
         self._sidebar_list.setCurrentRow(0)
 
         # Stacked widget for category pages
@@ -150,6 +153,7 @@ class RaspiConfigPanel(QWidget):
         self._stacked_widget.addWidget(_make_page(self._group_tdoa(), self._group_detection()))
         self._stacked_widget.addWidget(_make_page(self._group_filter_method()))
         self._stacked_widget.addWidget(_make_page(self._group_timing()))
+        self._stacked_widget.addWidget(_make_page(self._group_debug()))
 
         self._sidebar_list.currentRowChanged.connect(self._stacked_widget.setCurrentIndex)
 
@@ -522,6 +526,34 @@ class RaspiConfigPanel(QWidget):
 
         return sec
 
+    def _group_debug(self) -> CollapsibleSection:
+        sec = CollapsibleSection("Debug & Environmental Testing")
+
+        banner = QLabel(
+            "DEBUGGING MODE — Only for benchmarking / environmental testing. "
+            "Keep disabled during normal flight."
+        )
+        banner.setWordWrap(True)
+        banner.setStyleSheet(
+            "background-color: #fff7ed; color: #9a3412; "
+            "border: 1px solid #f97316; border-radius: 4px; "
+            "padding: 6px 8px; font-size: 11px; font-weight: 600;"
+        )
+        sec.add_widget(banner)
+
+        self.debug_timing_log = QCheckBox("Enable per-chunk processing time CSV logger")
+        sec.add_row(_lbl("Timing Log:"), self.debug_timing_log)
+
+        self.debug_timing_csv_path = QLineEdit()
+        self.debug_timing_csv_path.setObjectName("monoField")
+        self.debug_timing_csv_path.setPlaceholderText("Auto: <session_dir>/chunk_timing.csv")
+        self.debug_timing_csv_path.setEnabled(False)
+        sec.add_row(_lbl("Timing CSV Path:"), self.debug_timing_csv_path)
+
+        self.debug_timing_log.toggled.connect(self.debug_timing_csv_path.setEnabled)
+
+        return sec
+
     def _action_buttons(self):
         row = QHBoxLayout()
         row.setSpacing(8)
@@ -593,6 +625,11 @@ class RaspiConfigPanel(QWidget):
         self.chunk_overlap_sec.setValue(c.get("chunk_overlap_sec", 1.0))
         self.keep_audio_files.setChecked(c.get("keep_audio_files", True))
 
+        debug_enabled = bool(c.get("debug_timing_log", False))
+        self.debug_timing_log.setChecked(debug_enabled)
+        self.debug_timing_csv_path.setText(str(c.get("debug_timing_csv_path", "") or ""))
+        self.debug_timing_csv_path.setEnabled(debug_enabled)
+
         method = c.get("filter_method", "spectral_gating")
         filter_configs = c.get("filter_configs", {})
         method_params = filter_configs.get(method, {}) if isinstance(filter_configs, dict) else {}
@@ -641,6 +678,8 @@ class RaspiConfigPanel(QWidget):
             "chunk_duration_sec": self.chunk_duration_sec.value(),
             "chunk_overlap_sec": self.chunk_overlap_sec.value(),
             "keep_audio_files": self.keep_audio_files.isChecked(),
+            "debug_timing_log": self.debug_timing_log.isChecked(),
+            "debug_timing_csv_path": self.debug_timing_csv_path.text().strip(),
         }
         if hasattr(self, 'filter_panel'):
             filter_payload = self.filter_panel.get_filter_config_payload()
@@ -679,13 +718,18 @@ class RaspiConfigPanel(QWidget):
                 "baud_rate changed on drone.\nMake sure Ground Station baud_rate matches!"
             )
 
-        restart_params = [
-            k for k in _RESTART_REQUIRED
-            if k in cfg and cfg[k] != self.current_config.get(k)
-        ]
+        changed = {
+            k: v for k, v in cfg.items()
+            if v != self.current_config.get(k)
+        }
+        if not changed:
+            self._restart_banner.setVisible(False)
+            return
+
+        restart_params = [k for k in changed if k in _RESTART_REQUIRED]
 
         self.current_config = cfg
-        self.config_save_requested.emit(cfg)
+        self.config_save_requested.emit(changed)
 
         if restart_params:
             names = ", ".join(restart_params[:3])
